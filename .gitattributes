@@ -1,0 +1,36 @@
+# 文本文件：按内容自动识别换行符
+* text=auto eol=lf
+
+# Unity 文本资产（YAML）
+*.unity   text
+*.prefab  text
+*.asset   text
+*.meta    text
+*.anim    text
+*.controller text
+*.mat     text
+*.shader  text
+*.shadergraph text
+*.hlsl    text
+*.cginc   text
+*.inputactions text
+*.scenetemplate text
+
+# 代码与配置
+*.cs      text diff=csharp
+*.json    text
+*.md      text
+*.txt     text
+
+# 二进制资源（避免被当作文本处理或合并）
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.aseprite binary
+*.ttf     binary
+*.otf     binary
+*.wav     binary
+*.mp3     binary
+*.ogg     binary
+*.unitypackage binary

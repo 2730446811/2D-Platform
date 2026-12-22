@@ -37,14 +37,15 @@ public static class GameInput
     public static InputAction Drop { get { EnsureInit(); return drop; } }
     public static InputAction Interact { get { EnsureInit(); return interact; } }
     public static InputAction Cancel { get { EnsureInit(); return cancel; } }
+    public static InputAction SwitchBg { get { EnsureInit(); return switchBg; } }   // 切换背景
     public static InputAction Hit { get { EnsureInit(); return hit; } }     // 调试：播受击动画
     public static InputAction Dead { get { EnsureInit(); return dead; } }   // 调试：直接死
 
     // ═════════════════════════════ 内部状态 ═════════════════════════════
     private static bool ready;
-    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, hit, dead;
+    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, switchBg, hit, dead;
 
-    private static readonly List<InputAction> all = new List<InputAction>(10);
+    private static readonly List<InputAction> all = new List<InputAction>(12);
     private static readonly List<RebindTarget> rebindTargets = new List<RebindTarget>(12);
 
     /// <summary>可改键位清单。做设置界面时直接遍历这个，不用一个个去找动作。</summary>
@@ -75,7 +76,7 @@ public static class GameInput
     private static void ResetStatics()
     {
         ready = false;
-        move = moveY = jump = attack = dash = drop = interact = cancel = hit = dead = null;
+        move = moveY = jump = attack = dash = drop = interact = cancel = switchBg = hit = dead = null;
         all.Clear();
         rebindTargets.Clear();
     }
@@ -140,6 +141,9 @@ public static class GameInput
         cancel = new InputAction("Cancel", InputActionType.Button, "<Keyboard>/escape");
         cancel.AddBinding("<Gamepad>/buttonEast");        // Xbox 的 B / PS 的 ○
 
+        // 切换背景（第30课演示用；不进改键清单）
+        switchBg = new InputAction("SwitchBg", InputActionType.Button, "<Keyboard>/b");
+
         // 调试键：不进改键清单。正式版删之前先确认没有别的脚本在读它们
         hit = new InputAction("Hit", InputActionType.Button, "<Keyboard>/h");
         dead = new InputAction("Dead", InputActionType.Button, "<Keyboard>/k");
@@ -152,6 +156,7 @@ public static class GameInput
         all.Add(drop);
         all.Add(interact);
         all.Add(cancel);
+        all.Add(switchBg);
         all.Add(hit);
         all.Add(dead);
     }

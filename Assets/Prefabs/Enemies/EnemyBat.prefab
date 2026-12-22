@@ -15,6 +15,7 @@ GameObject:
   - component: {fileID: 42145928747823128}
   - component: {fileID: 4023589978756144292}
   - component: {fileID: 1274846952465318227}
+  - component: {fileID: 5945836203855681382}
   m_Layer: 8
   m_Name: EnemyBat
   m_TagString: Enemy
@@ -31,7 +32,7 @@ Transform:
   m_GameObject: {fileID: 9023691730582737110}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.11, y: -1.04, z: 0}
+  m_LocalPosition: {x: 0.07, y: -1.04, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -83,7 +84,7 @@ SpriteRenderer:
   m_LightmapParameters: {fileID: 0}
   m_GlobalIlluminationMeshLod: 0
   m_SortingLayerID: -463038415
-  m_SortingLayer: 6
+  m_SortingLayer: 5
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_Sprite: {fileID: 8647823593821616703, guid: 84768d1d638c835418aaca19011f06ef, type: 3}
@@ -289,4 +290,20 @@ MonoBehaviour:
   minUpSpeed: 3
   maxUpSpeed: 6.5
   sideSpeed: 2.5
+  debugLog: 0
+--- !u!114 &5945836203855681382
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 9023691730582737110}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d6eae8d736a319541b8543bd952636c1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::DamageNumberSpawner
+  prefab: {fileID: 4017821263383264885, guid: 6ab4e7bb0d67a944e90e0cf3bcbc0cb1, type: 3}
+  offset: {x: 0, y: 0.6}
+  xJitter: 0.12
   debugLog: 0

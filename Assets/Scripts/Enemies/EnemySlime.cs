@@ -19,8 +19,8 @@ public class EnemySlime : Enemy
     [Tooltip("落地后停多久再起跳（秒）。这是唯一的节奏旋钮：越大越慢。0.4 有明显停顿，0.7 以上很悠闲")]
     public float hopInterval = 0.4f;
 
-    [Tooltip("起跳角度（度）。90 = 原地垂直跳；52 = 标准斜向弹跳；35 = 贴地前扑。想更快就压低角度")]
-    [Range(5f, 90f)] public float hopAngle = 52f;
+    [Tooltip("起跳角度（度）。90 = 原地垂直跳；52 = 标准斜向弹跳；35 = 贴地前扑。想更快就压低角度，但不要低于 30（低于 30 竖直分量太小，看着像贴地滑行）")]
+    [Range(30f, 90f)] public float hopAngle = 52f;
 
     [Tooltip("起跳初速大小。决定跳多高跳多远：6 = 小跳，7.5 = 标准，9 以上 = 蹦得很凶")]
     public float hopSpeed = 7.5f;
@@ -171,13 +171,20 @@ public class EnemySlime : Enemy
     // 转向玩家的死区：玩家正好在正上方时 dx 会来回抖，留 0.25 的宽容
     private const float FaceDeadZone = 0.25f;
 
+    // 起跳角度的硬下限（度）。竖直初速 = 初速 × sin(角度)：
+    // 15° 时 8 的初速只有 2.07，配重力倍数 3 最高只抬 0.07 格（不到身高的 1/9），
+    // 表现就是贴着地面滑出去而不是跳起来。30° 能抬约 0.27 格（约 40% 身位），是「看得出在跳」的最低线。
+    private const float MinHopAngle = 30f;
+
     // ═════════════════════════════ 基类钩子 ═════════════════════════════
     protected override void OnAwake()
     {
         rb.gravityScale = Mathf.Max(0.1f, gravityScale);
 
         baseHopSpeed = hopSpeed;
-        baseHopAngle = hopAngle;
+        // 先夹一次基准角：Inspector 里手填了过小的角度也会被拉回可跳范围
+        baseHopAngle = Mathf.Clamp(hopAngle, MinHopAngle, 90f);
+        hopAngle = baseHopAngle;
 
         // 朝向随机跟「性格随机」本来是两件事，过去它被写在 RandomizePersonality 里，
         // 于是关掉 Randomize On Start 时 Random Start Direction 会跟着一起失效，
@@ -310,11 +317,18 @@ public class EnemySlime : Enemy
     // 填 2 秒会看到 1.0 ~ 3.0 秒，怎么调都对不上手感 —— 这就是「设置和实际冲突」的根。
     private void RandomizePersonality()
     {
-        hopSpeed = Jitter(baseHopSpeed, speedJitter, 0.5f);
-        hopAngle = Mathf.Clamp(Jitter(baseHopAngle, angleJitter, 1f), 15f, 90f);
+        hopSpeed = Jitter(baseHopSpeed, speedJitter, 0.5f);     // speedJitter 是百分比（0.15 = ±15%），走 Jitter 没错
+
+        // 角度抖动是「度」，必须加减，不能走 Jitter()。
+        // Jitter 的 amount 是乘数：把 8 传进去算的是 55 × (1 ± 8)，即 -385° ~ +495°，
+        // 再被 Clamp 到 [15, 90] —— 结果约 45% 的史莱姆被夹到 15°（贴地滑行、跳不起来），
+        // 约 46% 被夹到 90°（原地垂直蹦、不横移），只有不到 9% 落在正常区间。
+        // 这就是「有的史莱姆跳不起来 / 只会原地蹦」的根因：出生时抽一次角度就定死了。
+        float offset = angleJitter > 0f ? Random.Range(-angleJitter, angleJitter) : 0f;
+        hopAngle = Mathf.Clamp(baseHopAngle + offset, MinHopAngle, 90f);
     }
 
-    /// <summary>以 value 为基准做 ±amount 的随机，结果不低于 minAbs。</summary>
+    /// <summary>以 value 为基准做 ±amount 的<strong>比例</strong>随机（0.15 = ±15%），结果不低于 minAbs。角度是绝对度数，不要用它。</summary>
     private static float Jitter(float value, float amount, float minAbs)
     {
         if (amount <= 0f) return value;
@@ -531,7 +545,8 @@ public class EnemySlime : Enemy
 
         if (lunge && hasAttack) anim.SetTrigger(hAttack);
 
-        float angle = lunge ? Mathf.Max(15f, hopAngle - lungeAngleDrop) : hopAngle;
+        // 扑击压平角度，但同样不能跌破 MinHopAngle：否则压低角度 + 加速会变成贴地冲刺，看不出在跳
+        float angle = lunge ? Mathf.Max(MinHopAngle, hopAngle - lungeAngleDrop) : hopAngle;
         float speed = lunge ? hopSpeed * lungeSpeedScale : hopSpeed;
 
         float rad = angle * Mathf.Deg2Rad;

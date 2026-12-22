@@ -15,6 +15,7 @@ GameObject:
   - component: {fileID: 2151356102540174670}
   - component: {fileID: 2483900115617404844}
   - component: {fileID: -3571878248279730869}
+  - component: {fileID: 4987132612448804378}
   m_Layer: 8
   m_Name: Slime
   m_TagString: Enemy
@@ -83,7 +84,7 @@ SpriteRenderer:
   m_LightmapParameters: {fileID: 0}
   m_GlobalIlluminationMeshLod: 0
   m_SortingLayerID: -463038415
-  m_SortingLayer: 6
+  m_SortingLayer: 5
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_Sprite: {fileID: 1105307460413497743, guid: e3bbfd277a799f447ae806c9b295c192, type: 3}
@@ -289,4 +290,20 @@ MonoBehaviour:
   minUpSpeed: 3
   maxUpSpeed: 6.5
   sideSpeed: 2.5
+  debugLog: 0
+--- !u!114 &4987132612448804378
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7210632333608259897}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d6eae8d736a319541b8543bd952636c1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::DamageNumberSpawner
+  prefab: {fileID: 4017821263383264885, guid: 6ab4e7bb0d67a944e90e0cf3bcbc0cb1, type: 3}
+  offset: {x: 0, y: 0.8}
+  xJitter: 0.12
   debugLog: 0

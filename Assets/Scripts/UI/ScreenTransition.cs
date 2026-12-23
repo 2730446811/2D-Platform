@@ -3,8 +3,12 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 背景平滑切换（ScreenTransition）：不切场景，全屏渐白 → 在全白的那一瞬间换背景 → 再渐回透明。
-/// 同时负责把背景「钉」在游戏窗口上（跟随相机 + 自动铺满），角色跑多远背景都不会被甩出画面。
+/// 白幕过渡（ScreenTransition）：不切场景，全屏渐白 → 在全白的那一瞬间可切换背景 → 再渐回透明。
+/// 两种用法，看 Backgrounds 怎么填：
+///   A. 只当白幕过渡（分层视差背景用这种）：Backgrounds 留空 / 不足 2 张 → 只保留 FadeImage 的渐白渐透明，
+///      不碰任何背景、不报错；B 键切换不启用。远景/中景/近景交给每层身上的 ParallaxLayer 管。
+///   B. 经典两张平面背景轮换（第30课最初那版）：Backgrounds 拖满 2 张以上 → 按 B 在它们之间循环切换，
+///      并顺带把这几张背景钉在窗口上 + 自动铺满（pinToWindow / fitToCamera 只在这个模式下生效）。
 ///
 /// 和视频原版（ScreenChange + 三个 Animator 动画 + Invoke）的区别：
 ///   - 不建 Animator：渐白 / 渐透明就是改 Image.color.a 的补间，两段时长在 Inspector 里各一个数字；
@@ -67,6 +71,7 @@ public class ScreenTransition : MonoBehaviour
     // ───────────────────────────── 状态 ─────────────────────────────
     private int index;
     private bool busy;
+    private bool canSwitch;    // Backgrounds 配满 2 张才启用「按 B 切背景 + 钉窗口」；留空就只当白幕
 
     private Camera cam;
     private SpriteRenderer[] bgRenderers;
@@ -85,22 +90,24 @@ public class ScreenTransition : MonoBehaviour
             return;
         }
 
-        if (backgrounds == null || backgrounds.Length < 2 || backgrounds[0] == null)
-        {
-            Debug.LogError($"[ScreenTransition] 「{name}」的 Backgrounds 至少要放 2 个背景（第 0 个不能空），否则没东西可切。脚本已停用。", this);
-            enabled = false;
-            return;
-        }
+        // Backgrounds 配满 2 张（第 0、1 个不能空）才启用「按 B 切背景 + 钉窗口」；
+        // 留空或只配了 1 张 = 只做白幕过渡，不碰任何背景、不报错（分层视差背景用这个模式）。
+        canSwitch = backgrounds != null && backgrounds.Length >= 2 && backgrounds[0] != null && backgrounds[1] != null;
 
-        // 初始状态：只显示第一张、遮罩全透明。放 Awake 里，没进 Play 时 Scene 视图也是对的。
-        for (int i = 0; i < backgrounds.Length; i++)
-            if (backgrounds[i] != null) backgrounds[i].SetActive(i == index);
+        if (canSwitch)
+        {
+            // 初始状态：只显示第一张、遮罩全透明。放 Awake 里，没进 Play 时 Scene 视图也是对的。
+            for (int i = 0; i < backgrounds.Length; i++)
+                if (backgrounds[i] != null) backgrounds[i].SetActive(i == index);
+        }
 
         SetAlpha(0f);
     }
 
     private void Start()
     {
+        if (!canSwitch) return;   // 只当白幕用：分层背景归 ParallaxLayer 管，这里不碰
+
         // 背景的 SpriteRenderer 先缓存好：后面每帧要对齐它的实际显示中心（轴心不在中心 / 缩放时也准）
         bgRenderers = new SpriteRenderer[backgrounds.Length];
         for (int i = 0; i < backgrounds.Length; i++)
@@ -112,7 +119,7 @@ public class ScreenTransition : MonoBehaviour
 
     private void Update()
     {
-        if (busy) return;
+        if (busy || !canSwitch) return;
 
         // 走项目统一的 GameInput，不在脚本里直接读键盘（以后改键、手柄都只改 GameInput 一处）
         if (GameInput.SwitchBg.WasPressedThisFrame())
@@ -123,7 +130,7 @@ public class ScreenTransition : MonoBehaviour
     // 同一帧把背景贴上去，不会出现「背景比相机慢一帧」的边缘抖动。
     private void LateUpdate()
     {
-        PinAndFit();
+        if (canSwitch) PinAndFit();   // 只有经典两图模式才需要把背景钉窗口；分层视差由 ParallaxLayer 负责
     }
 
     // ═════════════════════════════ 切换 ═════════════════════════════
@@ -141,6 +148,8 @@ public class ScreenTransition : MonoBehaviour
     /// <summary>切到下一张背景（循环）。以后想改成「走到某个区域自动切」，在触发区里直接调这个方法就行。</summary>
     public void SwitchBackground()
     {
+        if (!canSwitch) return;
+
         if (backgrounds[index] != null) backgrounds[index].SetActive(false);
         index = (index + 1) % backgrounds.Length;
         if (backgrounds[index] != null) backgrounds[index].SetActive(true);

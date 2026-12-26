@@ -1,0 +1,537 @@
+fileFormatVersion: 2
+guid: 6a93dec440fa8b74b8f50f9bdac1e833
+TextureImporter:
+  internalIDToNameTable:
+  - first:
+      213: -523812049136675284
+    second: plants_01_simple_transparent__pixelfix_0
+  - first:
+      213: 530446994522410555
+    second: plants_01_simple_transparent__pixelfix_1
+  - first:
+      213: -4960712536286495331
+    second: plants_01_simple_transparent__pixelfix_2
+  - first:
+      213: -2095036620625265369
+    second: plants_01_simple_transparent__pixelfix_3
+  - first:
+      213: 6456920684502225006
+    second: plants_01_simple_transparent__pixelfix_4
+  - first:
+      213: 45508467373568368
+    second: plants_01_simple_transparent__pixelfix_5
+  - first:
+      213: -4182746521169266660
+    second: plants_01_simple_transparent__pixelfix_6
+  - first:
+      213: 7018346059909341913
+    second: plants_01_simple_transparent__pixelfix_7
+  - first:
+      213: -3306505048274880480
+    second: plants_01_simple_transparent__pixelfix_8
+  - first:
+      213: -4812225432500236760
+    second: plants_01_simple_transparent__pixelfix_9
+  - first:
+      213: -8487911945845479934
+    second: plants_01_simple_transparent__pixelfix_10
+  - first:
+      213: 5690953716578778979
+    second: plants_01_simple_transparent__pixelfix_11
+  - first:
+      213: -8483509700038751255
+    second: plants_01_simple_transparent__pixelfix_12
+  - first:
+      213: 9206850207438764205
+    second: plants_01_simple_transparent__pixelfix_13
+  - first:
+      213: -7644667987448587829
+    second: plants_01_simple_transparent__pixelfix_14
+  - first:
+      213: -8217286751781460874
+    second: plants_01_simple_transparent__pixelfix_15
+  externalObjects: {}
+  serializedVersion: 13
+  mipmaps:
+    mipMapMode: 0
+    enableMipMap: 0
+    sRGBTexture: 1
+    linearTexture: 0
+    fadeOut: 0
+    borderMipMap: 0
+    mipMapsPreserveCoverage: 0
+    alphaTestReferenceValue: 0.5
+    mipMapFadeDistanceStart: 1
+    mipMapFadeDistanceEnd: 3
+  bumpmap:
+    convertToNormalMap: 0
+    externalNormalMap: 0
+    heightScale: 0.25
+    normalMapFilter: 0
+    flipGreenChannel: 0
+  isReadable: 0
+  streamingMipmaps: 0
+  streamingMipmapsPriority: 0
+  vTOnly: 0
+  ignoreMipmapLimit: 0
+  grayScaleToAlpha: 0
+  generateCubemap: 6
+  cubemapConvolution: 0
+  seamlessCubemap: 0
+  textureFormat: 1
+  maxTextureSize: 2048
+  textureSettings:
+    serializedVersion: 2
+    filterMode: 0
+    aniso: 1
+    mipBias: 0
+    wrapU: 1
+    wrapV: 1
+    wrapW: 1
+  nPOTScale: 0
+  lightmap: 0
+  compressionQuality: 50
+  spriteMode: 2
+  spriteExtrude: 1
+  spriteMeshType: 1
+  alignment: 0
+  spritePivot: {x: 0.5, y: 0.5}
+  spritePixelsToUnits: 16
+  spriteBorder: {x: 0, y: 0, z: 0, w: 0}
+  spriteGenerateFallbackPhysicsShape: 1
+  alphaUsage: 1
+  alphaIsTransparency: 1
+  spriteTessellationMethod: 0
+  spriteTessellationDetail: -1
+  spriteGeometrySubdivision: -1
+  textureType: 8
+  textureShape: 1
+  singleChannelComponent: 0
+  flipbookRows: 1
+  flipbookColumns: 1
+  maxTextureSizeSet: 0
+  compressionQualitySet: 0
+  textureFormatSet: 0
+  ignorePngGamma: 0
+  applyGammaDecoding: 0
+  swizzle: 50462976
+  cookieLightType: 0
+  platformSettings:
+  - serializedVersion: 4
+    buildTarget: DefaultTexturePlatform
+    maxTextureSize: 2048
+    resizeAlgorithm: 0
+    textureFormat: -1
+    textureCompression: 0
+    compressionQuality: 50
+    crunchedCompression: 0
+    allowsAlphaSplitting: 0
+    overridden: 0
+    ignorePlatformSupport: 0
+    androidETC2FallbackOverride: 0
+    forceMaximumCompressionQuality_BC6H_BC7: 0
+  - serializedVersion: 4
+    buildTarget: Standalone
+    maxTextureSize: 2048
+    resizeAlgorithm: 0
+    textureFormat: -1
+    textureCompression: 1
+    compressionQuality: 50
+    crunchedCompression: 0
+    allowsAlphaSplitting: 0
+    overridden: 0
+    ignorePlatformSupport: 0
+    androidETC2FallbackOverride: 0
+    forceMaximumCompressionQuality_BC6H_BC7: 0
+  spriteSheet:
+    serializedVersion: 2
+    sprites:
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_0
+      rect:
+        serializedVersion: 2
+        x: 8
+        y: 127
+        width: 22
+        height: 22
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: c26932277bb0bb8f0800000000000000
+      internalID: -523812049136675284
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_1
+      rect:
+        serializedVersion: 2
+        x: 46
+        y: 126
+        width: 23
+        height: 28
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: b3e8ea82bb68c5700800000000000000
+      internalID: 530446994522410555
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_2
+      rect:
+        serializedVersion: 2
+        x: 83
+        y: 126
+        width: 22
+        height: 29
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: d9df0d13b32082bb0800000000000000
+      internalID: -4960712536286495331
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_3
+      rect:
+        serializedVersion: 2
+        x: 121
+        y: 126
+        width: 26
+        height: 19
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 72d32342b4fece2e0800000000000000
+      internalID: -2095036620625265369
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_4
+      rect:
+        serializedVersion: 2
+        x: 9
+        y: 86
+        width: 20
+        height: 28
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: e6090aef6279b9950800000000000000
+      internalID: 6456920684502225006
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_5
+      rect:
+        serializedVersion: 2
+        x: 47
+        y: 86
+        width: 20
+        height: 27
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 071f210c5bda1a000800000000000000
+      internalID: 45508467373568368
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_6
+      rect:
+        serializedVersion: 2
+        x: 85
+        y: 86
+        width: 23
+        height: 27
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: c18743c3336e3f5c0800000000000000
+      internalID: -4182746521169266660
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_7
+      rect:
+        serializedVersion: 2
+        x: 122
+        y: 86
+        width: 24
+        height: 27
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 9d2a8a38e8c266160800000000000000
+      internalID: 7018346059909341913
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_8
+      rect:
+        serializedVersion: 2
+        x: 10
+        y: 48
+        width: 18
+        height: 25
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 0283a8d5d2fec12d0800000000000000
+      internalID: -3306505048274880480
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_9
+      rect:
+        serializedVersion: 2
+        x: 47
+        y: 47
+        width: 22
+        height: 25
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 82e09b4277a873db0800000000000000
+      internalID: -4812225432500236760
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_10
+      rect:
+        serializedVersion: 2
+        x: 84
+        y: 47
+        width: 23
+        height: 24
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 206e51f5e01e43a80800000000000000
+      internalID: -8487911945845479934
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_11
+      rect:
+        serializedVersion: 2
+        x: 121
+        y: 47
+        width: 26
+        height: 23
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 36ffdd5d0445afe40800000000000000
+      internalID: 5690953716578778979
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_12
+      rect:
+        serializedVersion: 2
+        x: 9
+        y: 6
+        width: 21
+        height: 29
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 9eb0c9810e4844a80800000000000000
+      internalID: -8483509700038751255
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_13
+      rect:
+        serializedVersion: 2
+        x: 49
+        y: 5
+        width: 17
+        height: 32
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: da87e92db7d45cf70800000000000000
+      internalID: 9206850207438764205
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_14
+      rect:
+        serializedVersion: 2
+        x: 85
+        y: 6
+        width: 24
+        height: 29
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: bc99356f7fea8e590800000000000000
+      internalID: -7644667987448587829
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: plants_01_simple_transparent__pixelfix_15
+      rect:
+        serializedVersion: 2
+        x: 124
+        y: 7
+        width: 21
+        height: 25
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 674ea8e7c3556fd80800000000000000
+      internalID: -8217286751781460874
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    outline: []
+    customData: 
+    physicsShape: []
+    bones: []
+    spriteID: 39d4122827ebebd42bc774cb524d6127
+    internalID: 0
+    vertices: []
+    indices: 
+    edges: []
+    weights: []
+    secondaryTextures: []
+    spriteCustomMetadata:
+      entries:
+      - key: SpriteEditor.SliceSettings
+        value: '{"sliceOnImport":false,"gridCellCount":{"x":1.0,"y":1.0},"gridSpriteSize":{"x":64.0,"y":64.0},"gridSpriteOffset":{"x":0.0,"y":0.0},"gridSpritePadding":{"x":0.0,"y":0.0},"pivot":{"x":0.5,"y":0.5},"pivotPixels":{"x":0.0,"y":0.0},"autoSlicingMethod":0,"spriteAlignment":0,"pivotUnitMode":0,"slicingType":0,"keepEmptyRects":false,"isAlternate":false}'
+    nameFileIdTable:
+      plants_01_simple_transparent__pixelfix_0: -523812049136675284
+      plants_01_simple_transparent__pixelfix_1: 530446994522410555
+      plants_01_simple_transparent__pixelfix_10: -8487911945845479934
+      plants_01_simple_transparent__pixelfix_11: 5690953716578778979
+      plants_01_simple_transparent__pixelfix_12: -8483509700038751255
+      plants_01_simple_transparent__pixelfix_13: 9206850207438764205
+      plants_01_simple_transparent__pixelfix_14: -7644667987448587829
+      plants_01_simple_transparent__pixelfix_15: -8217286751781460874
+      plants_01_simple_transparent__pixelfix_2: -4960712536286495331
+      plants_01_simple_transparent__pixelfix_3: -2095036620625265369
+      plants_01_simple_transparent__pixelfix_4: 6456920684502225006
+      plants_01_simple_transparent__pixelfix_5: 45508467373568368
+      plants_01_simple_transparent__pixelfix_6: -4182746521169266660
+      plants_01_simple_transparent__pixelfix_7: 7018346059909341913
+      plants_01_simple_transparent__pixelfix_8: -3306505048274880480
+      plants_01_simple_transparent__pixelfix_9: -4812225432500236760
+  mipmapLimitGroupName: 
+  pSDRemoveMatte: 0
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

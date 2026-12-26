@@ -55,13 +55,16 @@ public class CameraFollow : MonoBehaviour
 
     // ───────────────────────────── ⑤ 边界（可选） ─────────────────────────────
     [Header("⑤ 场景边界 Bounds（可选）")]
+    [Tooltip("开局就用手动范围框：拖一个挂了 BoundsBox 的物体。留空才使用下面的 Min/Max 点值。")]
+    public BoundsBox startBoundsBox;
+
     [Tooltip("关卡有边界时勾上，相机不会拍到关卡外面。还没做 Tilemap 边界就先别开")]
     public bool useBounds;
 
-    [Tooltip("相机中心允许到达的最小世界坐标")]
+    [Tooltip("没有指定范围框时使用：相机视野的左/下边缘（世界坐标），不是相机中心")]
     public Vector2 minBounds = new Vector2(-50f, -50f);
 
-    [Tooltip("相机中心允许到达的最大世界坐标")]
+    [Tooltip("没有指定范围框时使用：相机视野的右/上边缘（世界坐标）")]
     public Vector2 maxBounds = new Vector2(50f, 50f);
 
     // ───────────────────────────── ⑥ 像素对齐 ─────────────────────────────
@@ -112,6 +115,14 @@ public class CameraFollow : MonoBehaviour
 
         if (target != null) Bind(target);
         FitOrthoSize();
+
+        // 开局也支持手动范围框。传送后改换边界的逻辑在 AreaExit 里。
+        if (startBoundsBox != null)
+        {
+            useBounds = true;
+            SetBoundsFromBox(startBoundsBox);
+        }
+
         lastScreenHeight = Screen.height;
         SnapToTarget();
 
@@ -215,6 +226,18 @@ public class CameraFollow : MonoBehaviour
         if (pixelSnap) p = SnapToPixel(p);
 
         transform.position = p;      // z 原样保留
+    }
+
+    /// <summary>
+    /// 用 BoundsBox 的世界矩形替换当前边界。
+    /// 传 null 时什么都不改（需要后备值时由调用方自己处理）。
+    /// </summary>
+    public void SetBoundsFromBox(BoundsBox box)
+    {
+        if (box == null) return;
+        Bounds b = box.WorldBounds;
+        minBounds = new Vector2(b.min.x, b.min.y);
+        maxBounds = new Vector2(b.max.x, b.max.y);
     }
 
     // ═════════════════════════════ 工具 ═════════════════════════════

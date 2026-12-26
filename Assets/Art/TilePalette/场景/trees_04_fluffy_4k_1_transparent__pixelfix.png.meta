@@ -1,0 +1,329 @@
+fileFormatVersion: 2
+guid: e37cbbdd74550084fb8002728203c306
+TextureImporter:
+  internalIDToNameTable:
+  - first:
+      213: -716505765747360265
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_0
+  - first:
+      213: 2298223445919579555
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_1
+  - first:
+      213: 3271118828328809955
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_2
+  - first:
+      213: -1384753186250373239
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_3
+  - first:
+      213: 23128088305907101
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_4
+  - first:
+      213: -5108863857233660740
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_5
+  - first:
+      213: 8801924961742319085
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_6
+  - first:
+      213: 4589609131137920162
+    second: trees_04_fluffy_4k_1_transparent__pixelfix_7
+  externalObjects: {}
+  serializedVersion: 13
+  mipmaps:
+    mipMapMode: 0
+    enableMipMap: 0
+    sRGBTexture: 1
+    linearTexture: 0
+    fadeOut: 0
+    borderMipMap: 0
+    mipMapsPreserveCoverage: 0
+    alphaTestReferenceValue: 0.5
+    mipMapFadeDistanceStart: 1
+    mipMapFadeDistanceEnd: 3
+  bumpmap:
+    convertToNormalMap: 0
+    externalNormalMap: 0
+    heightScale: 0.25
+    normalMapFilter: 0
+    flipGreenChannel: 0
+  isReadable: 0
+  streamingMipmaps: 0
+  streamingMipmapsPriority: 0
+  vTOnly: 0
+  ignoreMipmapLimit: 0
+  grayScaleToAlpha: 0
+  generateCubemap: 6
+  cubemapConvolution: 0
+  seamlessCubemap: 0
+  textureFormat: 1
+  maxTextureSize: 2048
+  textureSettings:
+    serializedVersion: 2
+    filterMode: 0
+    aniso: 1
+    mipBias: 0
+    wrapU: 1
+    wrapV: 1
+    wrapW: 1
+  nPOTScale: 0
+  lightmap: 0
+  compressionQuality: 50
+  spriteMode: 2
+  spriteExtrude: 1
+  spriteMeshType: 1
+  alignment: 0
+  spritePivot: {x: 0.5, y: 0.5}
+  spritePixelsToUnits: 8
+  spriteBorder: {x: 0, y: 0, z: 0, w: 0}
+  spriteGenerateFallbackPhysicsShape: 1
+  alphaUsage: 1
+  alphaIsTransparency: 1
+  spriteTessellationMethod: 0
+  spriteTessellationDetail: -1
+  spriteGeometrySubdivision: -1
+  textureType: 8
+  textureShape: 1
+  singleChannelComponent: 0
+  flipbookRows: 1
+  flipbookColumns: 1
+  maxTextureSizeSet: 0
+  compressionQualitySet: 0
+  textureFormatSet: 0
+  ignorePngGamma: 0
+  applyGammaDecoding: 0
+  swizzle: 50462976
+  cookieLightType: 0
+  platformSettings:
+  - serializedVersion: 4
+    buildTarget: DefaultTexturePlatform
+    maxTextureSize: 2048
+    resizeAlgorithm: 0
+    textureFormat: -1
+    textureCompression: 0
+    compressionQuality: 50
+    crunchedCompression: 0
+    allowsAlphaSplitting: 0
+    overridden: 0
+    ignorePlatformSupport: 0
+    androidETC2FallbackOverride: 0
+    forceMaximumCompressionQuality_BC6H_BC7: 0
+  - serializedVersion: 4
+    buildTarget: Standalone
+    maxTextureSize: 2048
+    resizeAlgorithm: 0
+    textureFormat: -1
+    textureCompression: 1
+    compressionQuality: 50
+    crunchedCompression: 0
+    allowsAlphaSplitting: 0
+    overridden: 0
+    ignorePlatformSupport: 0
+    androidETC2FallbackOverride: 0
+    forceMaximumCompressionQuality_BC6H_BC7: 0
+  spriteSheet:
+    serializedVersion: 2
+    sprites:
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_0
+      rect:
+        serializedVersion: 2
+        x: 16
+        y: 272
+        width: 106
+        height: 132
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 7fdfb116dc57e06f0800000000000000
+      internalID: -716505765747360265
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_1
+      rect:
+        serializedVersion: 2
+        x: 153
+        y: 272
+        width: 81
+        height: 153
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 3adb28c2c0ee4ef10800000000000000
+      internalID: 2298223445919579555
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_2
+      rect:
+        serializedVersion: 2
+        x: 262
+        y: 272
+        width: 106
+        height: 101
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 3e571a44e39556d20800000000000000
+      internalID: 3271118828328809955
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_3
+      rect:
+        serializedVersion: 2
+        x: 377
+        y: 272
+        width: 127
+        height: 128
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 987c4f7505e58cce0800000000000000
+      internalID: -1384753186250373239
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_4
+      rect:
+        serializedVersion: 2
+        x: 34
+        y: 85
+        width: 67
+        height: 106
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: d95becfafda225000800000000000000
+      internalID: 23128088305907101
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_5
+      rect:
+        serializedVersion: 2
+        x: 145
+        y: 85
+        width: 96
+        height: 124
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: cb471c7c36ba919b0800000000000000
+      internalID: -5108863857233660740
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_6
+      rect:
+        serializedVersion: 2
+        x: 274
+        y: 85
+        width: 85
+        height: 153
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: ded6b4c3e18b62a70800000000000000
+      internalID: 8801924961742319085
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    - serializedVersion: 2
+      name: trees_04_fluffy_4k_1_transparent__pixelfix_7
+      rect:
+        serializedVersion: 2
+        x: 392
+        y: 85
+        width: 94
+        height: 132
+      alignment: 0
+      pivot: {x: 0.5, y: 0.5}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 2ac6d5f103191bf30800000000000000
+      internalID: 4589609131137920162
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
+    outline: []
+    customData: 
+    physicsShape: []
+    bones: []
+    spriteID: 387c8b53722ac3742a41055914fe47c4
+    internalID: 0
+    vertices: []
+    indices: 
+    edges: []
+    weights: []
+    secondaryTextures: []
+    spriteCustomMetadata:
+      entries:
+      - key: SpriteEditor.SliceSettings
+        value: '{"sliceOnImport":false,"gridCellCount":{"x":1.0,"y":1.0},"gridSpriteSize":{"x":64.0,"y":64.0},"gridSpriteOffset":{"x":0.0,"y":0.0},"gridSpritePadding":{"x":0.0,"y":0.0},"pivot":{"x":0.5,"y":0.5},"pivotPixels":{"x":0.0,"y":0.0},"autoSlicingMethod":0,"spriteAlignment":0,"pivotUnitMode":0,"slicingType":0,"keepEmptyRects":false,"isAlternate":false}'
+    nameFileIdTable:
+      trees_04_fluffy_4k_1_transparent__pixelfix_0: -716505765747360265
+      trees_04_fluffy_4k_1_transparent__pixelfix_1: 2298223445919579555
+      trees_04_fluffy_4k_1_transparent__pixelfix_2: 3271118828328809955
+      trees_04_fluffy_4k_1_transparent__pixelfix_3: -1384753186250373239
+      trees_04_fluffy_4k_1_transparent__pixelfix_4: 23128088305907101
+      trees_04_fluffy_4k_1_transparent__pixelfix_5: -5108863857233660740
+      trees_04_fluffy_4k_1_transparent__pixelfix_6: 8801924961742319085
+      trees_04_fluffy_4k_1_transparent__pixelfix_7: 4589609131137920162
+  mipmapLimitGroupName: 
+  pSDRemoveMatte: 0
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

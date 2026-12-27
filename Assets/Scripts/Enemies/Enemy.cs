@@ -24,6 +24,8 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     // ───────────────────────────── ① 生命 ─────────────────────────────
     [Header("① 生命 Health")]
     [Min(1)] public int maxHp = 3;
+    [Tooltip("击杀后给全队共享经验。服务器结算，客户端只做显示；默认 1")]
+    [Min(0)] public int experienceReward = 1;
 
     // ───────────────────────────── ② 受击 ─────────────────────────────
     [Header("② 受击 Hurt")]
@@ -118,6 +120,8 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
     /// <summary>受击硬直期间是否也衰减竖直速度（飞行怪设为 true，地面怪保持 false）</summary>
     protected bool dampVerticalWhileHurt;
+    private Rect arenaClampRect;
+    private bool arenaClampActive;
 
     protected int hp;
     protected bool dead;
@@ -158,6 +162,61 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     protected Vector2 Center => Body != null ? (Vector2)Body.bounds.center : (Vector2)transform.position;
     protected float HalfWidth => Body != null ? Body.bounds.extents.x : 0.5f;
     protected float HalfHeight => Body != null ? Body.bounds.extents.y : 0.5f;
+
+    /// <summary>
+    /// 服务器：把这只怪限制在竞技场矩形内。只由波次生成器在生成后设置，
+    /// 不改预制体、不依赖场景里的物理墙；客户端不需要调用（AI 不在客机跑）。
+    /// </summary>
+    public void SetArenaClamp(Rect worldRect)
+    {
+        arenaClampRect = worldRect;
+        arenaClampActive = worldRect.width > 0.1f && worldRect.height > 0.1f;
+    }
+
+    /// <summary>该方向是否已经顶到竞技场边缘（给史莱姆/蝙蝠的巡逻转向用）。</summary>
+    protected bool ArenaBlocks(int testDirection)
+    {
+        if (!arenaClampActive || Body == null) return false;
+
+        const float edgeMargin = 0.05f;
+        Bounds b = Body.bounds;
+        return testDirection > 0
+            ? b.max.x >= arenaClampRect.xMax - edgeMargin
+            : b.min.x <= arenaClampRect.xMin + edgeMargin;
+    }
+
+    /// <summary>所有物理帧的移动结束后，把越界的刚体位置夹回去并去掉朝外的速度。</summary>
+    private void ClampInsideArena()
+    {
+        if (!arenaClampActive || rb == null || Body == null) return;
+
+        Bounds b = Body.bounds;
+        float dx = 0f;
+        float dy = 0f;
+
+        if (b.min.x < arenaClampRect.xMin) dx = arenaClampRect.xMin - b.min.x;
+        else if (b.max.x > arenaClampRect.xMax) dx = arenaClampRect.xMax - b.max.x;
+
+        if (b.min.y < arenaClampRect.yMin) dy = arenaClampRect.yMin - b.min.y;
+        else if (b.max.y > arenaClampRect.yMax) dy = arenaClampRect.yMax - b.max.y;
+
+        if (Mathf.Abs(dx) <= 0.0001f && Mathf.Abs(dy) <= 0.0001f) return;
+
+        Vector2 position = rb.position;
+        position.x += dx;
+        position.y += dy;
+        rb.position = position;
+
+        Vector2 velocity = rb.linearVelocity;
+        if ((dx > 0f && velocity.x < 0f) || (dx < 0f && velocity.x > 0f))
+        {
+            velocity.x = 0f;
+            dir = dx > 0f ? 1 : -1;
+        }
+        if ((dy > 0f && velocity.y < 0f) || (dy < 0f && velocity.y > 0f))
+            velocity.y = 0f;
+        rb.linearVelocity = velocity;
+    }
 
     // ═════════════════════════════ 生命周期（子类不要重写） ═════════════════════════════
     protected void Awake()
@@ -204,10 +263,12 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
             rb.linearVelocity = new Vector2(
                 Mathf.MoveTowards(rb.linearVelocity.x, 0f, hurtDamping * dt), vy);
+            ClampInsideArena();
             return;
         }
 
         OnMove();      // ← 子类实现怎么移动
+        ClampInsideArena();
     }
 
     // ═════════════════════════════ 接触伤害 ═════════════════════════════

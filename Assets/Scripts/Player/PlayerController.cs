@@ -374,18 +374,28 @@ public class PlayerController : MonoBehaviour
 
         if (enableSkills)
         {
-            if (attackAction.WasPressedThisFrame())
+            // 商店/背包开着时，鼠标左键是用来点购买按钮的，不能顺手砍一刀或开狙击。
+            // 移动、跳跃、冲刺仍然照常，所以这里不能直接 return 或设置 InputLocked。
+            if (SupplyHud.IsShopOpen || SkillWheelHud.IsOpen)
+                attackBufferedUntil = 0f;
+
+            if (!SupplyHud.IsShopOpen && !SkillWheelHud.IsOpen && attackAction.WasPressedThisFrame())
             {
-                // 冲刺中按攻击不能立刻出刀，但记到冲刺结束再尝试；
-                // 攻击后摇快结束时提前按也一样，避免最后几帧的输入被吞掉。
-                attackBufferedUntil = Mathf.Max(Time.time + attackInputBuffer, dashing ? dashEndTime : 0f);
-                if (TryAttack()) attackBufferedUntil = 0f;
+                NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
+                if (weaponOwner == null || !weaponOwner.IsSniperModeActive)
+                {
+                    // 冲刺中按攻击不能立刻出刀，但记到冲刺结束再尝试；
+                    // 攻击后摇快结束时提前按也一样，避免最后几帧的输入被吞掉。
+                    // 狙击模式由 NetworkPlayer 读左键开火，这里不能把左键缓存成近战。
+                    attackBufferedUntil = Mathf.Max(Time.time + attackInputBuffer, dashing ? dashEndTime : 0f);
+                    if (TryAttack()) attackBufferedUntil = 0f;
+                }
             }
 
             if (attackBufferedUntil > 0f)
             {
                 if (Time.time > attackBufferedUntil) attackBufferedUntil = 0f;
-                else if (!dashing && TryAttack()) attackBufferedUntil = 0f;
+                else if (!SupplyHud.IsShopOpen && !SkillWheelHud.IsOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
             }
 
             if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; Trigger(hHit); }
@@ -975,6 +985,8 @@ public class PlayerController : MonoBehaviour
     public bool TryAttack()
     {
         if (!enableSkills || dead || dashing || !HasAnimator) return false;
+        NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
+        if (weaponOwner != null && weaponOwner.IsSniperModeActive) return false;
         if (Time.time < attackReadyAt) return false;
 
         attackStartTime = Time.time;

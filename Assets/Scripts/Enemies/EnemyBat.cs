@@ -538,6 +538,7 @@ public class EnemyBat : Enemy
     private bool WallAhead()
     {
         if (Body == null) return false;
+        if (ArenaBlocks(dir)) return true;
 
         float dist = HalfWidth + clearance + wallCheckDistance;
         return Physics2D.Raycast(Center, Vector2.right * dir, dist, obstacleLayer).collider != null;

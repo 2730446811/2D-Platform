@@ -345,7 +345,21 @@ public class CoinItem : MonoBehaviour
         // 先关碰撞体：一次拾取可能同时命中两个碰撞体，也会在动画期间继续触发
         SetCollidersEnabled(false);
 
-        CoinUI.Add(value);
+        // 联机金币是每个人的私有货币，只在本地 Owner 的屏幕进入服务器账本。
+        // 单机没有 NetworkManager，仍保留原来的 CoinUI 加钱路径。
+        NetworkPlayer receiver = NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening
+            && NetworkManager.Singleton.LocalClient != null
+            && NetworkManager.Singleton.LocalClient.PlayerObject != null
+                ? NetworkManager.Singleton.LocalClient.PlayerObject.GetComponent<NetworkPlayer>()
+                : null;
+        if (receiver != null && receiver.IsSpawned && receiver.IsOwner)
+        {
+            receiver.RequestAddCoins(value);
+        }
+        else
+        {
+            CoinUI.Add(value);
+        }
 
         if (pickupClip != null)
             AudioSource.PlayClipAtPoint(pickupClip, transform.position, clipVolume);

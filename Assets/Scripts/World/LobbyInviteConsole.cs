@@ -1,3 +1,4 @@
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
@@ -21,9 +22,11 @@ public class LobbyInviteConsole : MonoBehaviour
 
     private void Update()
     {
-        if (player == null)
+        // 联机开房后，单机基线 Player 会被隐藏，网络玩家会重新生成。
+        // 不能永久缓存最初找到的 PlayerController，否则邀请台之后永远按不动。
+        if (player == null || !player.gameObject.activeInHierarchy || !player.enabled)
         {
-            player = FindAnyObjectByType<PlayerController>();
+            player = ResolveCurrentPlayer();
             if (player == null) return;
         }
 
@@ -34,6 +37,22 @@ public class LobbyInviteConsole : MonoBehaviour
 
         if (GameInput.Interact.WasPressedThisFrame())
             OpenInvitePanel();
+    }
+
+    private static PlayerController ResolveCurrentPlayer()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager != null && manager.IsListening)
+        {
+            // 联机时只认本机的网络玩家；远端玩家的 PlayerController 是禁用的。
+            if (manager.LocalClient == null || manager.LocalClient.PlayerObject == null)
+                return null;
+
+            return manager.LocalClient.PlayerObject.GetComponent<PlayerController>();
+        }
+
+        // 单机大厅仍使用场景里的基线 Player。
+        return FindAnyObjectByType<PlayerController>();
     }
 
     /// <summary>按 E 后打开 InvitePanel。</summary>

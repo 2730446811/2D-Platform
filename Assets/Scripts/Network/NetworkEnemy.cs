@@ -33,6 +33,9 @@ public sealed class NetworkEnemy : NetworkBehaviour
         body = GetComponent<Rigidbody2D>();
     }
 
+    /// <summary>服务器/客户端都可读的死亡状态，供狙击枪等命中筛选使用。</summary>
+    public bool IsDead => enemy != null && enemy.IsDead;
+
     public override void OnNetworkSpawn()
     {
         base.OnNetworkSpawn();
@@ -75,6 +78,10 @@ public sealed class NetworkEnemy : NetworkBehaviour
 
     private void Update()
     {
+        // 单机流程里的 Mission 使用场景基线敌人，它们没有被 NetworkObject 接管；
+        // 此时 IsServer 同样是 false，不能把“未联网”当成“联机客户端”去禁掉 Enemy。
+        if (!IsSpawned) return;
+
         if (!IsServer && enemy != null)
         {
             // 兜底：如果某个客户端路径重新启用了 Enemy，远端会本地跑 AI，
@@ -133,7 +140,11 @@ public sealed class NetworkEnemy : NetworkBehaviour
         if (!IsServer || !IsSpawned)
             return;
 
-        ApplyAuthoritativeDamage(amount, from, knockImpulse, rpcParams.Receive.SenderClientId);
+        // 升级后的近战伤害仍然不大，但客户端请求不该能一次填一个任意大数。
+        // 这里是 P1 的基础防误用/防作弊夹紧；真正的武器伤害上限仍由服务器自己的数据决定。
+        if (amount <= 0) return;
+        int safeAmount = Mathf.Min(amount, 99);
+        ApplyAuthoritativeDamage(safeAmount, from, knockImpulse, rpcParams.Receive.SenderClientId);
     }
 
     /// <summary>

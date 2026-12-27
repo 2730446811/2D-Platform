@@ -283,6 +283,7 @@ MonoBehaviour:
   attackMoveSpeed: 3
   attackCooldown: 0
   allowJumpWhileAttacking: 1
+  attackInputBuffer: 0.15
   attackLockRatio: 0.9
   attackClipName: Attack
   enableDash: 1
@@ -660,14 +661,14 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 2150229419
+  GlobalObjectIdHash: 2534694537
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0
   Ownership: 1
   AlwaysReplicateAsRoot: 0
   SynchronizeTransform: 1
-  m_InScenePlaced: 1
+  m_InScenePlaced: 0
   ActiveSceneSynchronization: 0
   SceneMigrationSynchronization: 0
   SpawnWithObservers: 1
@@ -734,6 +735,16 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::NetworkPlayer
   ShowTopMostFoldoutHeaderGroup: 1
+  progressionTuning:
+    baseExperienceForLevel: 1
+    experienceGrowthPerLevel: 5
+    guaranteedSniperLevelUps: 3
+    upgradeInvincibilitySeconds: 2
+    baseSniperDamage: 4
+    baseSniperCooldownSeconds: 1.4
+    minSniperCooldownSeconds: 0.25
+    baseSniperPierce: 1
+    sniperRange: 16
 --- !u!114 &8764232649527393922
 MonoBehaviour:
   m_ObjectHideFlags: 0

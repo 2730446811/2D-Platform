@@ -98,6 +98,9 @@ public class EnemySlime : Enemy
     [Tooltip("额外算地面的层。项目里移动平台 / 单向平台是第 10 层")]
     public LayerMask extraGroundLayers = 1 << 10;
 
+    [Tooltip("可以踩在对方头顶的史莱姆层（Enemy = 8）。只认活着的其他史莱姆，不会把蝙蝠当作台阶")]
+    public LayerMask slimeSupportLayer = 1 << 8;
+
     [Tooltip("撞墙检测的额外距离")]
     public float wallCheckDistance = 0.1f;
 
@@ -565,13 +568,23 @@ public class EnemySlime : Enemy
         Vector2 center = new Vector2(b.center.x, b.min.y - h * 0.5f + 0.01f);
 
         int mask = groundLayer.value | extraGroundLayers.value;
-        return Physics2D.OverlapBox(center, size, 0f, mask) != null;
+        if (Physics2D.OverlapBox(center, size, 0f, mask) != null) return true;
+        if (slimeSupportLayer.value == 0) return false;
+
+        Collider2D[] supports = Physics2D.OverlapBoxAll(center, size, 0f, slimeSupportLayer.value);
+        for (int i = 0; i < supports.Length; i++)
+        {
+            if (IsOtherLivingSlime(supports[i])) return true;
+        }
+        return false;
     }
 
     private bool WallAhead() => WallAhead(dir);
 
     private bool WallAhead(int testDir)
     {
+        if (ArenaBlocks(testDir)) return true;
+
         int mask = groundLayer.value | wallLayer.value;
         if (Physics2D.OverlapPoint(Center, mask) != null) return false;
         return SolidAt(Vector2.right * testDir, HalfWidth + wallCheckDistance);
@@ -606,7 +619,31 @@ public class EnemySlime : Enemy
         float probe = Mathf.Max(0.05f, ledgeProbeOffset);
         Vector2 origin = new Vector2(Center.x + testDir * probe, Center.y);
 
-        return Physics2D.Raycast(origin, Vector2.down, HalfHeight + ledgeCheckDepth, mask).collider == null;
+        float distance = HalfHeight + ledgeCheckDepth;
+        if (Physics2D.Raycast(origin, Vector2.down, distance, mask).collider != null) return false;
+
+        // 允许史莱姆把另一只史莱姆的头顶当作落脚点；否则踩上去后会把脚下当成悬崖，
+        // 原地反复转身或直接起跳，看起来就像浮在半空。
+        if (slimeSupportLayer.value == 0) return true;
+
+        RaycastHit2D[] slimeHits = Physics2D.RaycastAll(
+            origin, Vector2.down, distance, slimeSupportLayer.value);
+        for (int i = 0; i < slimeHits.Length; i++)
+        {
+            if (IsOtherLivingSlime(slimeHits[i].collider)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 只把“另一只活着的史莱姆”当作可站立平台；自己的子碰撞体、尸体和飞行的蝙蝠都不算。
+    /// </summary>
+    private bool IsOtherLivingSlime(Collider2D c)
+    {
+        if (c == null || c.isTrigger || c.transform.IsChildOf(transform)) return false;
+
+        EnemySlime other = c.GetComponentInParent<EnemySlime>();
+        return other != null && other != this && !other.IsDead;
     }
 
     private bool HasParam(string name, AnimatorControllerParameterType type)

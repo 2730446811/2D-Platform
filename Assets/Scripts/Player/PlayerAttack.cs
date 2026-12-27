@@ -261,6 +261,10 @@ public class PlayerAttack : MonoBehaviour
         NetworkEnemy networkEnemy = col.GetComponentInParent<NetworkEnemy>();
         bool networkManaged = networkEnemy != null && networkEnemy.IsSpawned;
         Vector2 requestImpulse = new Vector2(Facing, knockbackUp).normalized * knockback;
+        int finalDamage = damage;
+        NetworkPlayer attackOwner = GetComponentInParent<NetworkPlayer>();
+        if (attackOwner != null)
+            finalDamage = Mathf.Max(1, finalDamage + attackOwner.MeleeDamageBonus);
 
         if (networkManaged)
         {
@@ -269,13 +273,13 @@ public class PlayerAttack : MonoBehaviour
             // 房主自己攻击时直接进权威入口，并把自己记为最后一刀的归属者。
             if (networkEnemy.IsServer)
                 networkEnemy.ApplyAuthoritativeDamage(
-                    damage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId);
+                    finalDamage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId);
             else
-                networkEnemy.RequestDamageRpc(damage, transform.position, requestImpulse);
+                networkEnemy.RequestDamageRpc(finalDamage, transform.position, requestImpulse);
         }
         else
         {
-            target.TakeDamage(damage, transform.position);
+            target.TakeDamage(finalDamage, transform.position);
 
             // 击退：只有动态刚体能被推动。
             // hitLayers 默认是「全部层」，判定盒会同时框到地面（Static 刚体）和墙，
@@ -298,9 +302,9 @@ public class PlayerAttack : MonoBehaviour
             if (networkManaged)
             {
                 if (networkEnemy.IsServer)
-                    Debug.Log($"[攻击] 命中 {col.name}，房主已结算 {damage} 点伤害", col);
+                    Debug.Log($"[攻击] 命中 {col.name}，房主已结算 {finalDamage} 点伤害", col);
                 else
-                    Debug.Log($"[攻击] 命中 {col.name}，已请求房主结算 {damage} 点伤害", col);
+                    Debug.Log($"[攻击] 命中 {col.name}，已请求房主结算 {finalDamage} 点伤害", col);
             }
             else if (target is Enemy enemy)
                 Debug.Log($"[攻击] 命中 {col.name} → 剩 HP {enemy.CurrentHp}/{enemy.MaxHp}", enemy);

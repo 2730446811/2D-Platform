@@ -14,7 +14,7 @@ using UnityEngine.SceneManagement;
 [RequireComponent(typeof(NetworkObject))]
 [RequireComponent(typeof(NetworkTransform))]
 [RequireComponent(typeof(PlayerController))]
-public sealed class NetworkPlayer : NetworkBehaviour
+public sealed partial class NetworkPlayer : NetworkBehaviour
 {
     private const string MissionSceneName = "Mission";
     private const string LobbySceneName = "LobbyRoom";
@@ -88,6 +88,9 @@ public sealed class NetworkPlayer : NetworkBehaviour
         SceneManager.sceneLoaded += HandleSceneLoaded;
         facingLeft.OnValueChanged += HandleFacingChanged;
         ApplyFacing(facingLeft.Value);
+        InitializeCombatProgression();
+        InitializeSupplies();
+        InitializeSkills();
 
         if (local)
         {
@@ -115,6 +118,9 @@ public sealed class NetworkPlayer : NetworkBehaviour
     {
         SceneManager.sceneLoaded -= HandleSceneLoaded;
         facingLeft.OnValueChanged -= HandleFacingChanged;
+        DisposeSupplies();
+        DisposeCombatProgression();
+        DisposeSkills();
         base.OnNetworkDespawn();
     }
 
@@ -176,6 +182,7 @@ public sealed class NetworkPlayer : NetworkBehaviour
 
         health.ServerReviveFull();
         RevivedRpc();
+        ServerResetRunSupplies();
     }
 
     [Rpc(SendTo.NotServer)]
@@ -354,12 +361,26 @@ public sealed class NetworkPlayer : NetworkBehaviour
 
     private void Update()
     {
-        if (!IsSpawned || !IsOwner || health == null)
+        if (!IsSpawned || health == null)
+            return;
+
+        // 服务器要推进倒地的救援进度；房主自己的 Owner 逻辑仍在下面。
+        if (IsServer)
+        {
+            TickSuppliesServer(Time.deltaTime);
+            TickSkillsServer(Time.deltaTime);
+        }
+
+        TickReviveInputOwner();
+
+        if (!IsOwner)
             return;
 
         bool alive = !health.IsDead;
         if (aliveForTargeting.Value != alive)
             aliveForTargeting.Value = alive;
+
+        TickCombatProgressionOwner();
     }
 
     /// <summary>

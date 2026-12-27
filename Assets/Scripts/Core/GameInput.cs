@@ -37,6 +37,12 @@ public static class GameInput
     public static InputAction Drop { get { EnsureInit(); return drop; } }
     public static InputAction Interact { get { EnsureInit(); return interact; } }
     public static InputAction Cancel { get { EnsureInit(); return cancel; } }
+    public static InputAction PotionHealth { get { EnsureInit(); return potionHealth; } }
+    public static InputAction PotionMana { get { EnsureInit(); return potionMana; } }
+    public static InputAction ShopBag { get { EnsureInit(); return shopBag; } }
+    public static InputAction SkillWheel { get { EnsureInit(); return skillWheel; } }
+    public static InputAction Weapon1 { get { EnsureInit(); return weapon1; } }
+    public static InputAction Weapon2 { get { EnsureInit(); return weapon2; } }
     public static InputAction SwitchBg { get { EnsureInit(); return switchBg; } }   // 切换背景
     public static InputAction Hit { get { EnsureInit(); return hit; } }     // 调试：播受击动画
     public static InputAction Dead { get { EnsureInit(); return dead; } }   // 调试：直接死
@@ -44,9 +50,10 @@ public static class GameInput
     // ═════════════════════════════ 内部状态 ═════════════════════════════
     private static bool ready;
     private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, switchBg, hit, dead;
+    private static InputAction potionHealth, potionMana, shopBag, skillWheel, weapon1, weapon2;
 
-    private static readonly List<InputAction> all = new List<InputAction>(12);
-    private static readonly List<RebindTarget> rebindTargets = new List<RebindTarget>(12);
+    private static readonly List<InputAction> all = new List<InputAction>(18);
+    private static readonly List<RebindTarget> rebindTargets = new List<RebindTarget>(24);
 
     /// <summary>可改键位清单。做设置界面时直接遍历这个，不用一个个去找动作。</summary>
     public static IReadOnlyList<RebindTarget> RebindTargets { get { EnsureInit(); return rebindTargets; } }
@@ -77,6 +84,7 @@ public static class GameInput
     {
         ready = false;
         move = moveY = jump = attack = dash = drop = interact = cancel = switchBg = hit = dead = null;
+        potionHealth = potionMana = shopBag = skillWheel = weapon1 = weapon2 = null;
         all.Clear();
         rebindTargets.Clear();
     }
@@ -135,17 +143,27 @@ public static class GameInput
         drop.AddBinding("<Gamepad>/dpad/down");
         drop.AddBinding("<Gamepad>/leftStick/down");
 
-        interact = new InputAction("Interact", InputActionType.Button, "<Keyboard>/e");
+        // F：所有交互统一键。E 不再承担交互，也不再是药水键。
+        interact = new InputAction("Interact", InputActionType.Button, "<Keyboard>/f");
         interact.AddBinding("<Gamepad>/buttonNorth");     // Xbox 的 Y / PS 的 △
 
         cancel = new InputAction("Cancel", InputActionType.Button, "<Keyboard>/escape");
         cancel.AddBinding("<Gamepad>/buttonEast");        // Xbox 的 B / PS 的 ○
 
-        // 切换背景（第30课演示用；不进改键清单）
-        switchBg = new InputAction("SwitchBg", InputActionType.Button, "<Keyboard>/b");
+        // 新玩法按键（第一版只绑键盘；手柄映射留到 polish 统一处理）。
+        potionHealth = new InputAction("PotionHealth", InputActionType.Button, "<Keyboard>/h");
+        potionMana = new InputAction("PotionMana", InputActionType.Button, "<Keyboard>/g");
+        shopBag = new InputAction("ShopBag", InputActionType.Button, "<Keyboard>/b");
+        skillWheel = new InputAction("SkillWheel", InputActionType.Button, "<Keyboard>/v");
+        weapon1 = new InputAction("Weapon1", InputActionType.Button, "<Keyboard>/1");
+        weapon2 = new InputAction("Weapon2", InputActionType.Button, "<Keyboard>/2");
+
+        // 切换背景（第30课演示用）。B 已经是商店背包，旧演示键挪到 F8；
+        // 仍在 only-有背景列表的旧场景启用，现代关卡不受影响。
+        switchBg = new InputAction("SwitchBg", InputActionType.Button, "<Keyboard>/f8");
 
         // 调试键：不进改键清单。正式版删之前先确认没有别的脚本在读它们
-        hit = new InputAction("Hit", InputActionType.Button, "<Keyboard>/h");
+        hit = new InputAction("Hit", InputActionType.Button, "<Keyboard>/f9");
         dead = new InputAction("Dead", InputActionType.Button, "<Keyboard>/k");
 
         all.Add(move);
@@ -156,6 +174,12 @@ public static class GameInput
         all.Add(drop);
         all.Add(interact);
         all.Add(cancel);
+        all.Add(potionHealth);
+        all.Add(potionMana);
+        all.Add(shopBag);
+        all.Add(skillWheel);
+        all.Add(weapon1);
+        all.Add(weapon2);
         all.Add(switchBg);
         all.Add(hit);
         all.Add(dead);
@@ -182,8 +206,14 @@ public static class GameInput
         Add("冲刺（副键）", dash, "<Keyboard>/rightShift");
         Add("下穿平台", drop, "<Keyboard>/s");
         Add("下穿平台（方向键）", drop, "<Keyboard>/downArrow");
-        Add("交互", interact, "<Keyboard>/e");
+        Add("交互", interact, "<Keyboard>/f");
         Add("关闭对话", cancel, "<Keyboard>/escape");
+        Add("血瓶", potionHealth, "<Keyboard>/h");
+        Add("蓝瓶", potionMana, "<Keyboard>/g");
+        Add("商店背包", shopBag, "<Keyboard>/b");
+        Add("技能轮盘（按住）", skillWheel, "<Keyboard>/v");
+        Add("武器 1", weapon1, "<Keyboard>/1");
+        Add("武器 2", weapon2, "<Keyboard>/2");
     }
 
     private static void Add(string label, InputAction action, string defaultPath)

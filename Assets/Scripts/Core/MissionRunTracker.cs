@@ -110,7 +110,8 @@ public static class MissionRunTracker
         return true;
     }
 
-    /// <summary>中途返回主菜单时丢弃这一局，避免下一次进入 LobbyRoom 被误判为任务成功。</summary>
+    /// <summary>中途返回主菜单时丢弃这一局的结算/击杀/经验，避免下一次进入 LobbyRoom 被误判为任务成功。
+    /// 金币在每次变动时已经同步进 PlayerProfile，所以这里不清档案余额。</summary>
     public static void AbortCurrentRun()
     {
         if (!running && !pendingResult.HasValue)
@@ -133,8 +134,18 @@ public static class MissionRunTracker
 
     private static void HandleCoinsChanged(int total)
     {
-        if (running)
-            lastCoins = total;
+        if (!running)
+            return;
+
+        // 金币是账号钱包：拾取立即入档，商店扣款立即从档案扣。这样中途返回、直接退出 Play
+        // 或异常结束都不会丢掉本局已经拿到手的钱；结算只负责出统计面板。
+        int delta = total - lastCoins;
+        if (delta > 0)
+            PlayerProfile.AddGold(delta);
+        else if (delta < 0)
+            PlayerProfile.TrySpend(-delta);
+
+        lastCoins = total;
     }
 
     private static void HandleSceneLoaded(Scene scene, LoadSceneMode mode)

@@ -14,6 +14,7 @@ public sealed class SessionMenuController : MonoBehaviour
 {
     public static SessionMenuController Instance { get; private set; }
     public static bool IsReturningToMainMenu { get; private set; }
+    public bool IsOpen => isOpen;
 
     [SerializeField] private GameObject panel;
     [SerializeField] private TextMeshProUGUI titleText;
@@ -73,6 +74,8 @@ public sealed class SessionMenuController : MonoBehaviour
     {
         if (returning || panel == null) return;
         if (!IsGameScene(SceneManager.GetActiveScene().name)) return;
+        // 商店/背包也吃 Esc：它开着时这一下只关商店，不再顺手把暂停菜单也打开。
+        if (SupplyHud.IsShopOpen || SupplyHud.WasShopClosedThisFrame) return;
 
         bool escapePressed = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
         bool startPressed = Gamepad.current != null && Gamepad.current.startButton.wasPressedThisFrame;

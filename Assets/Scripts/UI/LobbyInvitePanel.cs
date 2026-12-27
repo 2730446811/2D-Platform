@@ -14,6 +14,10 @@ using UnityEngine.UI;
 /// </summary>
 public class LobbyInvitePanel : MonoBehaviour
 {
+    [Header("初始显示")]
+    [Tooltip("进入大厅先收起面板，按 E 靠近邀请台才打开。")]
+    [SerializeField] private bool hideOnAwake = true;
+
     [Header("UI 引用")]
     [SerializeField] private Button singleTabButton;
     [SerializeField] private Button multiTabButton;
@@ -54,6 +58,8 @@ public class LobbyInvitePanel : MonoBehaviour
     private void Awake()
     {
         BindListeners();
+        if (hideOnAwake)
+            gameObject.SetActive(false);
     }
 
     private void OnEnable()
@@ -266,6 +272,8 @@ public class LobbyInvitePanel : MonoBehaviour
         }
 
         BeginShowingNetworkState();
+        // 开房/加入后邀请面板已经完成使命；继续盖在大厅上会让任务台等界面看起来"没反应"。
+        Close();
         Debug.Log("[LobbyInvitePanel] 房主已启动，等待其他玩家加入。", this);
     }
 
@@ -294,6 +302,7 @@ public class LobbyInvitePanel : MonoBehaviour
         }
 
         BeginShowingNetworkState();
+        Close();
         Debug.Log("[LobbyInvitePanel] 正在连接房主：" + joinAddress + "。", this);
     }
 

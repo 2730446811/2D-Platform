@@ -36,12 +36,14 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
         transport = GetComponent<UnityTransport>();
         if (manager != null) manager.OnClientDisconnectCallback += HandleClientDisconnect;
         SceneManager.sceneLoaded += HandleSceneLoaded;
+        Enemy.AnyEnemyDied += HandleAnyEnemyDied;
     }
 
     private void OnDestroy()
     {
         if (manager != null) manager.OnClientDisconnectCallback -= HandleClientDisconnect;
         SceneManager.sceneLoaded -= HandleSceneLoaded;
+        Enemy.AnyEnemyDied -= HandleAnyEnemyDied;
         if (Instance == this)
         {
             Instance = null;
@@ -54,7 +56,7 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
         if (manager == null || manager.IsServer) return;
         if (SessionMenuController.IsReturningToMainMenu) return;
 
-        Debug.Log("[LobbyNetworkCommands] 与主机断开连接，自动返回主菜单。", this);
+        Debug.LogWarning($"[LobbyNetworkCommands] 与主机断开连接（reason={manager.DisconnectReason}），自动返回主菜单。", this);
         if (SessionMenuController.Instance != null)
             SessionMenuController.Instance.ReturnToMainMenuAfterDisconnect();
     }
@@ -68,11 +70,30 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
         {
             DisableOfflinePlayers();
 
+            // 每次进入 Mission 都是新的一局：全队等级、经验、升级和武器槽清零。
+            // 只由房主改服务器权威数据，再由 NetworkVariable/NetworkList 同步给客户端。
+            if (manager.IsServer && scene.name == "Mission")
+                NetworkPlayer.ServerResetAllRunProgression();
+
             // 撤离成功或任务失败都会由 NetworkSceneManager 把全队带回大厅。
             // 房主在切换完成后统一把服务器血量回满，并让各 Owner 复位死亡/输入状态。
             if (manager.IsServer && scene.name == "LobbyRoom")
                 NetworkPlayer.ServerReviveAllInLobby();
         }
+    }
+
+    /// <summary>
+    /// 敌人死亡事件在房主（真实 Enemy.Die）和客户端（仅受击反馈）都会触发。
+    /// 共享经验只由房主结算一次，然后给每个已生成 NetworkPlayer 的玩家加同样的经验。
+    /// </summary>
+    private void HandleAnyEnemyDied(Enemy enemy)
+    {
+        if (manager == null || !manager.IsServer || enemy == null) return;
+        if (SceneManager.GetActiveScene().name != "Mission") return;
+
+        int reward = Mathf.Max(0, enemy.experienceReward);
+        if (reward > 0)
+            NetworkPlayer.ServerAwardSharedExperience(reward);
     }
 
     /// <summary>本地开房。listenAddress 用 0.0.0.0 可接受局域网连接，同机测试用 127.0.0.1。</summary>
@@ -89,6 +110,8 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
         }
 
         DisableOfflinePlayers();
+        NetworkHandshake.Prepare(manager);
+        manager.NetworkConfig.ConnectionData = NetworkHandshake.BuildPayload();
         transport.SetConnectionData("127.0.0.1", DefaultPort, listenAddress.Trim());
         lastMessage = $"开房：监听 {listenAddress.Trim()}:{DefaultPort}";
 
@@ -115,6 +138,8 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
 
         address = string.IsNullOrWhiteSpace(address) ? "127.0.0.1" : address.Trim();
         DisableOfflinePlayers();
+        NetworkHandshake.Prepare(manager);
+        manager.NetworkConfig.ConnectionData = NetworkHandshake.BuildPayload();
         transport.SetConnectionData(address, DefaultPort);
         lastMessage = $"连接：{address}:{DefaultPort}";
 

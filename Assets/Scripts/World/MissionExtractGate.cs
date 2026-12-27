@@ -90,6 +90,10 @@ public sealed class MissionExtractGate : MonoBehaviour
             return;
         }
 
+        UpdateSingleWipe();
+        if (used || transitioning)
+            return;
+
         if (!countingDown)
             return;
 
@@ -104,6 +108,55 @@ public sealed class MissionExtractGate : MonoBehaviour
             return;
 
         StartCoroutine(ExtractSingle());
+    }
+
+    /// <summary>单机时没有队友可救，玩家倒下后等同于全队阵亡，读秒后失败结算。</summary>
+    private void UpdateSingleWipe()
+    {
+        PlayerController[] players = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
+        bool anyPlayer = false;
+        bool anyAlive = false;
+        foreach (PlayerController player in players)
+        {
+            if (player == null) continue;
+            anyPlayer = true;
+            if (!player.IsDead)
+            {
+                anyAlive = true;
+                break;
+            }
+        }
+
+        if (!anyPlayer || anyAlive)
+        {
+            if (wipeCountingDown)
+            {
+                Debug.Log("[MissionExtractGate] 单机玩家恢复存活，取消任务失败读秒。");
+                wipeCountingDown = false;
+                wipeRemaining = 0f;
+            }
+            return;
+        }
+
+        if (!wipeCountingDown)
+        {
+            wipeCountingDown = true;
+            wipeRemaining = Mathf.Max(0.1f, wipeCountdownSeconds);
+            Debug.Log("[MissionExtractGate] 单机玩家倒下，任务失败，开始 "
+                + wipeRemaining.ToString("0.0") + " 秒读秒。");
+        }
+
+        wipeRemaining -= Time.deltaTime;
+        if (wipeRemaining > 0f)
+            return;
+
+        used = true;
+        transitioning = true;
+        wipeCountingDown = false;
+        wipeRemaining = 0f;
+        MissionRunTracker.CompleteFailure();
+        Debug.Log("[MissionExtractGate] 单机任务失败，加载 " + returnSceneName);
+        SceneManager.LoadScene(returnSceneName);
     }
 
     private static bool IsNetworkSessionActive()

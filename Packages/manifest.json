@@ -15,6 +15,7 @@
     "com.unity.learn.iet-framework": "6.0.7",
     "com.unity.microsoft.gdk": "1.7.1",
     "com.unity.microsoft.gdk.tools": "1.7.0",
+    "com.unity.netcode.gameobjects": "2.14.0",
     "com.unity.purchasing": "5.6.2",
     "com.unity.render-pipelines.universal": "17.6.0",
     "com.unity.test-framework": "1.8.0",

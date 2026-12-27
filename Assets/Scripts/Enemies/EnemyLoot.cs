@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
@@ -121,6 +123,9 @@ public class EnemyLoot : MonoBehaviour
         // 死亡位置取一次快照：尸体淡出协程会改子物体 alpha，位置不再从 transform 反复读更稳妥
         Vector2 origin = (Vector2)transform.position + Vector2.up * spawnHeight;
 
+        var positions = new List<Vector2>(count);
+        var velocities = new List<Vector2>(count);
+
         for (int i = 0; i < count; i++)
         {
             Vector2 pos = new Vector2(
@@ -131,10 +136,36 @@ public class EnemyLoot : MonoBehaviour
                 Random.Range(-sideSpeed, sideSpeed),
                 Random.Range(upMin, upMax));
 
-            CoinItem.Spawn(coinPrefab, pos, vel);
+            positions.Add(pos);
+            velocities.Add(vel);
+        }
+
+        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager != null && manager.IsListening && networkEnemy != null && networkEnemy.IsSpawned)
+        {
+            // 联机时只有房主生成了这次掉落结果；房主把它只发给“最后一刀”的玩家。
+            // 其他客户端的 EnemyLoot 收不到 Died，防止每个客户端各掉一遍。
+            if (networkEnemy.IsServer)
+                networkEnemy.DeliverLootToAttacker(positions.ToArray(), velocities.ToArray());
+        }
+        else
+        {
+            for (int i = 0; i < positions.Count; i++)
+                CoinItem.Spawn(coinPrefab, positions[i], velocities[i]);
         }
 
         if (debugLog) Debug.Log($"[EnemyLoot] 「{name}」掉了 {count} 枚金币 @ {origin}", this);
+    }
+
+    /// <summary>联机时只在击杀者客户端调用：按房主算好的位置/初速生成本地金币。</summary>
+    public void SpawnCoinsAt(Vector2[] positions, Vector2[] velocities)
+    {
+        if (coinPrefab == null || positions == null || velocities == null) return;
+
+        int count = Mathf.Min(positions.Length, velocities.Length);
+        for (int i = 0; i < count; i++)
+            CoinItem.Spawn(coinPrefab, positions[i], velocities[i]);
     }
 
     // ═════════════════════════════ 编辑器辅助 ═════════════════════════════

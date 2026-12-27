@@ -85,6 +85,14 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     [Tooltip("两次接触伤害的最小间隔（秒）。玩家自身有无敌帧时以无敌帧为准")]
     public float contactCooldown = 0.5f;
 
+    // ───────────────────────────── ④b 同类避让 ─────────────────────────────
+    [Header("④b 同类避让 Separation")]
+    [Tooltip("和同类靠得比这个距离更近时，会往旁边让开。0 = 不避让")]
+    public float separationRadius = 1.3f;
+
+    [Tooltip("避让速度上限。太大像互相弹开，2~3 左右只是轻轻错开")]
+    [Min(0f)] public float separationStrength = 2.2f;
+
     // ───────────────────────────── ⑤ 动画 ─────────────────────────────
     [Header("⑤ 动画 Animator")]
     [Tooltip("关掉就完全不碰 Animator。参数不存在时会自动跳过，不会刷报错")]
@@ -133,6 +141,7 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
     /// <summary>逻辑死亡瞬间触发（早于尸体消失）。计分、掉落、任务进度挂这里，比等销毁更可靠。</summary>
     public event System.Action<Enemy> Died;
+    public static event System.Action<Enemy> AnyEnemyDied;
     public int FacingDirection => dir;
     public bool HasAnimator => useAnimator && anim != null;
 
@@ -224,7 +233,15 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         if (pc != null && pc.IsDashing) return;
 
         nextContactTime = Time.time + contactCooldown;
-        player.TakeDamage(contactDamage, transform.position);
+
+        // 联机时敌人的碰撞和命中判定都在房主。房主机器上的远端玩家只是影子，
+        // 不能拿它的 PlayerHealth 扣血；交给 NetworkPlayer 发给被撞的那个客户端，
+        // 让 Owner 在自己的机器上执行受伤、无敌帧和死亡。单机仍走原来的本地调用。
+        NetworkPlayer networkPlayer = player.GetComponent<NetworkPlayer>();
+        if (networkPlayer != null && networkPlayer.IsSpawned)
+            networkPlayer.ApplyServerContactDamage(contactDamage, transform.position);
+        else
+            player.TakeDamage(contactDamage, transform.position);
 
         // 撞到玩家之后的「反作用」。基类不做处理，飞行怪重写它做回弹。
         OnHitPlayer(player.transform.position);
@@ -241,6 +258,43 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
         rb.linearVelocity = velocity;
         hurtUntil = Mathf.Max(hurtUntil, Time.time + Mathf.Max(0f, lockTime));
+    }
+
+    /// <summary>
+    /// 同类避让：给移动子类一个「远离附近同类」的方向向量（长度 0~separationStrength）。
+    /// 用空间重叠查询而不是物理碰撞去推开彼此：不会和逐帧速度控制打架，也不会卡在墙角。
+    /// </summary>
+    protected Vector2 SeparationFromAllies()
+    {
+        if (separationRadius <= 0f || separationStrength <= 0f || dead) return Vector2.zero;
+
+        Collider2D[] nearby = Physics2D.OverlapCircleAll(Center, separationRadius);
+        Vector2 sum = Vector2.zero;
+
+        for (int i = 0; i < nearby.Length; i++)
+        {
+            Collider2D c = nearby[i];
+            if (c == null) continue;
+
+            Enemy other = c.GetComponentInParent<Enemy>();
+            if (other == null || other == this || other.dead) continue;
+
+            Vector2 away = Center - other.Center;
+            float distance = away.magnitude;
+            if (distance < 0.001f)
+            {
+                // 完全重叠时没有方向可算，用实例 ID 给两边一个固定但错开的水平方向。
+                float side = (GetHashCode() & 1) == 0 ? 1f : -1f;
+                away = new Vector2(side, 0.2f).normalized;
+                distance = 0.001f;
+            }
+
+            float weight = 1f - Mathf.Clamp01(distance / separationRadius);
+            sum += away / distance * weight;
+        }
+
+        if (sum.sqrMagnitude > 1f) sum.Normalize();
+        return sum * separationStrength;
     }
 
     // ═════════════════════════════ 受伤 / 死亡 ═════════════════════════════
@@ -279,6 +333,7 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
         // 逻辑死亡：血条在这一刻就能清空，不必等尸体消失
         Died?.Invoke(this);
+        AnyEnemyDied?.Invoke(this);
 
         SpawnBlood(lastHitFrom, Mathf.Max(0f, deathBurstScale));   // 第一段：死亡瞬间的大爆发
 
@@ -299,8 +354,64 @@ public abstract class Enemy : MonoBehaviour, IDamageable
             Destroy(gameObject, Mathf.Max(0.05f, corpseTime));
     }
 
+    /// <summary>
+    /// 联机客户端专用：房主已经算完这一刀的结果，这里只把血量和受击表现补在客户端。
+    /// 不重新跑伤害、死亡、掉落逻辑——那些只归房主，客户端只负责表现。
+    /// </summary>
+    public void ApplyRemoteHitFeedback(int remainingHp, Vector2 from, bool killed)
+    {
+        if (dead) return;
+
+        lastHitFrom = from;
+
+        if (killed)
+        {
+            // 房主已经跑过 TakeDamage/Die。客户端只是把“已经死了”这个最终状态补齐：
+            // 尸体不能继续留着碰撞体，也不能继续被当成活怪（IsDead 仍为 false 会让玩家冲刺重叠时受伤）。
+            // 这里不调用 Destroy：场景里摆的 NetworkObject 由 NetworkEnemy.OnNetworkDespawn 统一收尾，
+            // 否则客户端会抢在 NGO 的 Despawn 消息前删掉物体。
+            hp = 0;
+            dead = true;
+            hurtUntil = 0f;
+            flashUntil = 0f;
+            RestoreColor();
+            HealthChanged?.Invoke(0, maxHp);
+            Died?.Invoke(this);
+            AnyEnemyDied?.Invoke(this);
+            SpawnBlood(from, Mathf.Max(0f, deathBurstScale));
+
+            foreach (var c in GetComponentsInChildren<Collider2D>()) c.enabled = false;
+            if (rb != null)
+            {
+                rb.linearVelocity = Vector2.zero;
+                rb.angularVelocity = 0f;
+                rb.simulated = false;
+            }
+
+            ClearTrigger(hHit, hasHit);
+            PlayTrigger(hDead, hasDead);
+            OnDied();
+
+            if (deathBurstWaves > 1 || (destroyOnDeath && corpseFade > 0f))
+                StartCoroutine(DeathSequence(false));
+            return;
+        }
+
+        hp = Mathf.Clamp(remainingHp, 0, maxHp);
+        hurtUntil = Time.time + hurtLockTime;
+        HealthChanged?.Invoke(hp, maxHp);
+        Flash();
+        SpawnBlood(from, 1f);
+    }
+
+    /// <summary>客户端的 Enemy.Update 被停用，网络受击闪色的褪色计时由 NetworkEnemy 代为收尾。</summary>
+    public void ClearRemoteHitFlash()
+    {
+        RestoreColor();
+    }
+
     // 死亡收尾：补一段爆血 → 尸体（连子物体血条）淡出 → 销毁
-    private IEnumerator DeathSequence()
+    private IEnumerator DeathSequence(bool destroyAtEnd = true)
     {
         int extra = Mathf.Max(0, deathBurstWaves - 1);
         float gap = Mathf.Max(0.02f, deathBurstDelay);
@@ -347,7 +458,10 @@ public abstract class Enemy : MonoBehaviour, IDamageable
             yield return new WaitForSeconds(remain);
         }
 
-        Destroy(gameObject);
+        // 客户端也复用这段爆血/淡出，但破坏交给 NGO Despawn；否则 in-scene NetworkObject
+        // 的 Despawn 消息到达时本地物体可能已经没了。
+        if (destroyAtEnd)
+            Destroy(gameObject);
     }
 
     /// <summary>在敌人身上喷一次血，方向 = 背离攻击者。</summary>

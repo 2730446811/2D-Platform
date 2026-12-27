@@ -77,22 +77,37 @@ public class EnemyBat : Enemy
     [Tooltip("留空则自动查找。想让它追别的东西，可以手动拖一个进来")]
     public Transform target;
 
-    [Tooltip("视野半径（世界单位）")]
-    public float sightRadius = 5f;
+    [Tooltip("首次发现玩家的视野半径（世界单位）。已经盯上玩家后改用更大的 Chase Leash Radius")]
+    public float sightRadius = 12f;
 
     [Tooltip("视野锥的总角度，以当前朝向为中心。360 = 不看朝向、环视")]
-    [Range(10f, 360f)] public float sightAngle = 120f;
+    [Range(10f, 360f)] public float sightAngle = 180f;
 
-    [Tooltip("失去视野后还会继续追多久（秒）。给一点记忆时间，避免玩家绕柱子时它来回切状态")]
-    public float loseSightTime = 1.2f;
+    [Tooltip("这么近的玩家无视视野锥也能发现（仍然会被墙挡住），避免玩家绕到背后它完全没反应")]
+    public float closeSenseRadius = 3f;
+
+    [Tooltip("目标脱离追击半径后还会继续追多久（秒）。给一点宽限，避免玩家刚出圈它立刻掉头")]
+    public float loseSightTime = 1.8f;
 
     [Tooltip("被打后即使看不见也会追多久（秒）。0 = 挨打也不追，只靠视野")]
     public float provokedTime = 6f;
 
+    [Tooltip("多久重新在最近的活人里找目标（秒）。不再写死只看 Tag=Player 找到的第一个")]
+    [Min(0.05f)] public float retargetInterval = 0.3f;
+
     // ───────────────────────────── ④ 追击 ─────────────────────────────
     [Header("蝙蝠 · 追击 Chase")]
+    [Tooltip("已经锁定玩家后的追击半径。要比视野半径大；目标在这个范围内就一直追，不再检查正面视野锥，也不会因为跳过头顶/绕到背后而飞回巡逻")]
+    public float chaseLeashRadius = 18f;
+
     [Tooltip("追击速度。要比巡逻快，否则追不上")]
     public float chaseSpeed = 3.2f;
+
+    [Tooltip("追一个目标多久没有明显靠近就暂时放弃（秒）。卡在墙后时不会无限原地抖")]
+    [Min(0.3f)] public float chaseGiveUpTime = 2.5f;
+
+    [Tooltip("放弃后多久再尝试追（秒）")]
+    [Min(0.1f)] public float chaseRetryDelay = 2f;
 
     [Tooltip("追到离玩家这么近就不再靠近。填 0.5 左右才能真的撞上去造成接触伤害；填 1.5 就只是绕着玩家转")]
     public float stopDistance = 0.5f;
@@ -139,6 +154,11 @@ public class EnemyBat : Enemy
     private float nextTurnTime;
     private float lastSeenTime = -999f;
     private float provokedUntil;      // 被打后的强制追击截止时刻
+    private PlayerHealth targetHealth;
+    private float nextTargetTime;
+    private float chaseCooldownUntil;
+    private float chaseProgressTime;
+    private float lastChaseDistance = float.MaxValue;
     private bool chasing;
     private bool hasGround;
     private float groundY;
@@ -174,12 +194,9 @@ public class EnemyBat : Enemy
 
         lastStuckPos = rb.position;
         lastStuckCheck = Time.time;
-
-        if (target == null && autoFindPlayer)
-        {
-            GameObject go = GameObject.FindGameObjectWithTag("Player");
-            if (go != null) target = go.transform;
-        }
+        nextTargetTime = 0f;
+        chaseProgressTime = Time.time;
+        if (target != null) targetHealth = target.GetComponent<PlayerHealth>();
     }
 
     protected override void OnMove()
@@ -231,22 +248,92 @@ public class EnemyBat : Enemy
     // ═════════════════════════════ 感知 ═════════════════════════════
     private void UpdateSight()
     {
-        // 被打过就进入「仇恨」状态：这段时间不看向不看得见，直接追。
-        // target 必须一起判：玩家被销毁（换场景 / 死亡后销毁）时 target 会变成
-        // 一个「已销毁的引用」，Unity 的 == null 成立，但这里的 old 写法会漏掉，
-        // 结果 chasing 还是 true，MoveChase 访问 target.position 直接抛异常。
-        bool provoked = Time.time < provokedUntil && target != null;
+        bool provoked = Time.time < provokedUntil;
 
-        if (provoked || CanSeePlayer())
+        if (target != null && targetHealth != null && !EnemyTargeting.IsAlive(targetHealth))
         {
-            if (!provoked) lastSeenTime = Time.time;
+            target = null;
+            targetHealth = null;
+            chasing = false;
+            lastSeenTime = -999f;
+            chaseProgressTime = Time.time;
+            lastChaseDistance = float.MaxValue;
+        }
+
+        // 被打后的短暂仇恨：优先保留 Attack 传入的最近攻击者，不要求视线。
+        if (provoked)
+        {
+            if (target == null && autoFindPlayer)
+            {
+                PlayerHealth found = EnemyTargeting.FindNearestAlive(
+                    Center, Mathf.Max(8f, sightRadius * 2f), 0f, null);
+                if (found != null) SetTarget(found);
+            }
+
+            if (target != null)
+            {
+                chasing = true;
+                lastSeenTime = Time.time;
+                return;
+            }
+        }
+
+        // 撞墙/绕不开时已经决定暂时放弃：这段时间不重新锁定，退回去巡逻。
+        if (Time.time < chaseCooldownUntil)
+        {
+            chasing = false;
+            return;
+        }
+
+        // 已经开始追人后不要每隔 0.3 秒按“最近的人”重选：两个玩家一前一后时，
+        // 每帧比较“谁更近”会让它来回掉头，看起来像突然飞走。
+        if (autoFindPlayer && (!chasing || target == null) && Time.time >= nextTargetTime)
+        {
+            nextTargetTime = Time.time + Mathf.Max(0.05f, retargetInterval);
+
+            PlayerHealth seen = EnemyTargeting.FindNearestVisible(
+                Center, sightRadius, 0f, sightAngle, closeSenseRadius, dir,
+                obstacleLayer, transform, targetHealth);
+
+            if (seen != null)
+            {
+                if (seen != targetHealth) SetTarget(seen);
+                lastSeenTime = Time.time;
+                chasing = true;
+            }
+        }
+
+        if (chasing && target != null && CanStayOnTarget())
+        {
+            // 已经锁定时放宽判定：不要求目标仍在正面视野锥里，也不限制在“首次发现”
+            // 的 sightRadius。只要还在更大的追击半径内就继续追。
+            lastSeenTime = Time.time;
+        }
+        else if (target != null && CanSeeCurrentTarget())
+        {
+            lastSeenTime = Time.time;
             chasing = true;
         }
-        else
+        else if (chasing && (target == null || Time.time - lastSeenTime > loseSightTime))
         {
-            // 丢失视野后靠「记忆时间」继续追，超时才回巡逻
-            chasing = target != null && Time.time - lastSeenTime <= loseSightTime;
+            chasing = false;
         }
+    }
+
+    /// <summary>
+    /// 是否还应该继续追当前目标。只看“活着且在追击半径内”，不要求视线或朝向；
+    /// 视线/朝向锥只用于第一次发现目标，避免玩家跳过蝙蝠头顶后它马上丢失目标飞回巡逻。
+    /// </summary>
+    private bool CanStayOnTarget()
+    {
+        if (target == null) return false;
+        if (targetHealth != null && !EnemyTargeting.IsAlive(targetHealth)) return false;
+
+        Vector2 targetPoint = targetHealth != null
+            ? EnemyTargeting.CenterOf(targetHealth)
+            : (Vector2)target.position;
+        float leash = Mathf.Max(sightRadius, chaseLeashRadius);
+        return (targetPoint - Center).sqrMagnitude <= leash * leash;
     }
 
     /// <summary>
@@ -255,34 +342,73 @@ public class EnemyBat : Enemy
     /// </summary>
     protected override void OnDamaged(Vector2 from)
     {
-        if (provokedTime <= 0f || target == null) return;
-
-        provokedUntil = Time.time + provokedTime;
+        provokedUntil = Time.time + Mathf.Max(0f, provokedTime);
         lastSeenTime = Time.time;
-        chasing = true;
+        chasing = provokedTime > 0f;
+        chaseCooldownUntil = 0f;
+        chaseProgressTime = Time.time;
+        lastChaseDistance = float.MaxValue;
 
-        // 立刻转向攻击者，否则会出现「锁定了却背对着原地悬停」的怪状
-        float dx = from.x - Center.x;
-        if (Mathf.Abs(dx) > 0.15f) dir = dx > 0f ? 1 : -1;
+        // 和史莱姆一样，TakeDamage 只带攻击来源坐标；先找来源附近最近的活人。
+        PlayerHealth attacker = EnemyTargeting.FindNearestAlive(from, 2.5f, 0f, targetHealth);
+        if (attacker != null)
+        {
+            SetTarget(attacker);
+            chasing = provokedTime > 0f;
+        }
+        else if (autoFindPlayer && target == null)
+        {
+            PlayerHealth found = EnemyTargeting.FindNearestAlive(
+                Center, Mathf.Max(8f, sightRadius * 2f), 0f, targetHealth);
+            if (found != null)
+            {
+                SetTarget(found);
+                chasing = provokedTime > 0f;
+            }
+        }
+
+        if (target != null && provokedTime > 0f)
+        {
+            // 立刻转向攻击者，否则会出现「锁定了却背对着原地悬停」的怪状
+            float dx = from.x - Center.x;
+            if (Mathf.Abs(dx) > 0.15f) dir = dx > 0f ? 1 : -1;
+        }
     }
 
-    private bool CanSeePlayer()
+    private void SetTarget(PlayerHealth playerHealth)
+    {
+        targetHealth = playerHealth;
+        target = playerHealth != null ? playerHealth.transform : null;
+        chaseProgressTime = Time.time;
+        lastChaseDistance = float.MaxValue;
+    }
+
+    private bool CanSeeCurrentTarget()
     {
         if (target == null) return false;
 
-        Vector2 to = (Vector2)target.position - Center;
+        Vector2 targetPoint = (Vector2)target.position;
+        if (targetHealth != null)
+        {
+            if (!EnemyTargeting.IsAlive(targetHealth)) return false;
+            targetPoint = EnemyTargeting.CenterOf(targetHealth);
+        }
+
+        Vector2 to = targetPoint - Center;
         float dist = to.magnitude;
         if (dist > sightRadius) return false;
 
-        // 朝向锥：只在面朝的方向 ±sightAngle/2 内有效
-        if (sightAngle < 359f && dist > 0.05f)
+        // 朝向锥：只在面朝的方向 ±sightAngle/2 内有效；
+        // 但贴近身前/身后时用全向近感知，避免背后贴脸都发现不了。
+        bool inCloseSense = dist <= closeSenseRadius;
+        if (!inCloseSense && sightAngle < 359f && dist > 0.05f)
         {
             Vector2 facing = new Vector2(dir, 0f);
             if (Vector2.Angle(facing, to) > sightAngle * 0.5f) return false;
         }
 
         // 视线被墙挡住不算看见（否则会隔墙锁定，最容易被玩家吐槽的一种 bug）
-        RaycastHit2D hit = Physics2D.Linecast(Center, target.position, obstacleLayer);
+        RaycastHit2D hit = Physics2D.Linecast(Center, targetPoint, obstacleLayer);
         if (hit.collider != null && hit.collider != Body &&
             !hit.collider.transform.IsChildOf(transform))
         {
@@ -360,6 +486,12 @@ public class EnemyBat : Enemy
         }
 
         float vx = patrolEnabled ? dir * moveSpeed : 0f;
+        if (patrolEnabled)
+        {
+            // 巡逻也做一点横向避让，出生点挨得近的几只不会全程重叠成一团。
+            Vector2 separation = SeparationFromAllies();
+            vx += Mathf.Clamp(separation.x, -moveSpeed, moveSpeed) * 0.8f;
+        }
         rb.linearVelocity = new Vector2(vx, vy);
     }
 
@@ -414,8 +546,28 @@ public class EnemyBat : Enemy
     // ═════════════════════════════ 追击 ═════════════════════════════
     private void MoveChase(float vy)
     {
-        Vector2 to = (Vector2)target.position - Center;
+        Vector2 targetPoint = (Vector2)target.position;
+        if (targetHealth != null) targetPoint = EnemyTargeting.CenterOf(targetHealth);
+
+        Vector2 to = targetPoint - Center;
         float dist = to.magnitude;
+
+        // 追了这么久还没靠近，通常是被墙/平台隔开。先放弃一小会儿，
+        // 不要贴着障碍物永远原地抖动。
+        if (dist < lastChaseDistance - 0.25f || dist <= stopDistance + 0.15f)
+        {
+            lastChaseDistance = Mathf.Min(lastChaseDistance, dist);
+            chaseProgressTime = Time.time;
+        }
+        else if (Time.time - chaseProgressTime > chaseGiveUpTime)
+        {
+            chasing = false;
+            lastSeenTime = -999f;
+            chaseCooldownUntil = Time.time + chaseRetryDelay;
+            chaseProgressTime = Time.time;
+            lastChaseDistance = float.MaxValue;
+            return;
+        }
 
         // 朝向跟随玩家，留 0.15 的死区，避免正在头顶时来回翻面
         if (Mathf.Abs(to.x) > 0.15f) dir = to.x > 0f ? 1 : -1;
@@ -426,7 +578,11 @@ public class EnemyBat : Enemy
 
         v = AvoidObstacle(v, chaseSpeed);
 
-        rb.linearVelocity = new Vector2(v.x, vy);
+        Vector2 separation = SeparationFromAllies();
+        float vx = Mathf.Clamp(v.x + separation.x, -chaseSpeed, chaseSpeed);
+        float vyWithSeparation = Mathf.Clamp(
+            vy + Mathf.Clamp(separation.y, -1.2f, 1.2f) * 0.4f, -heightSpeed, heightSpeed);
+        rb.linearVelocity = new Vector2(vx, vyWithSeparation);
     }
 
     /// <summary>
@@ -453,15 +609,25 @@ public class EnemyBat : Enemy
         float into = Vector2.Dot(v, n);
         if (into < 0f) v -= n * into;
 
-        // 正对墙时滑动会几乎归零，这时改走切线方向绕过去
-        if (v.sqrMagnitude < speed * speed * 0.16f)
+        // 垂直速度由高度控制器单独给，这里只看水平分量。
+        // 之前把 2D 切线速度的 y 算出来后又被 vy 覆盖，正对墙时水平变成 0，
+        // 蝙蝠就会贴着墙停住 —— 这是“追着追着不动了”的一个来源。
+        if (Mathf.Abs(v.x) < speed * 0.25f)
         {
             Vector2 tangent = new Vector2(-n.y, n.x);
             if (Vector2.Dot(tangent, d) < 0f) tangent = -tangent;
-            v = tangent * speed;
+            if (Mathf.Abs(tangent.x) < 0.2f)
+            {
+                // 墙正好在正前方：横向退开一点，下一帧再重新找路。
+                v.x = -Mathf.Sign(d.x) * speed * 0.8f;
+            }
+            else
+            {
+                v.x = Mathf.Sign(tangent.x) * speed;
+            }
         }
 
-        return v;
+        return new Vector2(v.x, 0f);
     }
 
     // ═════════════════════════════ 调试 ═════════════════════════════

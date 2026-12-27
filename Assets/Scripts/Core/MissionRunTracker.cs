@@ -1,0 +1,160 @@
+using System;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>一次任务的结算数据。DurationSeconds 是本地从任务开始到撤离/失败的真实经过秒数。</summary>
+public readonly struct MissionResult
+{
+    public bool Success { get; }
+    public float DurationSeconds { get; }
+    public int Kills { get; }
+    public int Coins { get; }
+
+    public MissionResult(bool success, float durationSeconds, int kills, int coins)
+    {
+        Success = success;
+        DurationSeconds = Mathf.Max(0f, durationSeconds);
+        Kills = Mathf.Max(0, kills);
+        Coins = Mathf.Max(0, coins);
+    }
+}
+
+/// <summary>
+/// 一局任务结束时的统计。只保存本机看到的结果，不参与联机权威逻辑。
+/// MissionExtractGate 开始时 BeginRun；成功/失败时 Complete*；
+/// MissionResultPanel 在回到 LobbyRoom 后 TryConsume 并显示。
+/// 失败会在场景切换前记录；客机撤离成功由 LobbyRoom 的 sceneLoaded 兜底记录。
+/// </summary>
+public static class MissionRunTracker
+{
+    /// <summary>一局真正结束时发一次（成功或失败都发）。只用于本地表现/成就等旁路。</summary>
+    public static event Action<MissionResult> Completed;
+
+    private static bool running;
+    private static bool listening;
+    private static float startedAt;
+    private static int kills;
+    private static int lastCoins;
+    private static CoinUI coinSource;
+    private static MissionResult? pendingResult;
+
+    public static bool HasPendingResult => pendingResult.HasValue;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        Unsubscribe();
+        running = false;
+        startedAt = 0f;
+        kills = 0;
+        lastCoins = 0;
+        pendingResult = null;
+    }
+
+    public static void BeginRun()
+    {
+        Unsubscribe();
+
+        running = true;
+        startedAt = Time.unscaledTime;
+        kills = 0;
+        coinSource = CoinUI.Instance;
+        lastCoins = coinSource != null ? coinSource.Coins : 0;
+        pendingResult = null;
+
+        if (coinSource != null)
+            coinSource.Changed += HandleCoinsChanged;
+        Enemy.AnyEnemyDied += HandleEnemyDied;
+        SceneManager.sceneLoaded += HandleSceneLoaded;
+        listening = true;
+
+        Debug.Log("[MissionRunTracker] 任务统计开始。");
+    }
+
+    public static void CompleteSuccess()
+    {
+        Complete(true);
+    }
+
+    public static void CompleteFailure()
+    {
+        Complete(false);
+    }
+
+    private static void Complete(bool success)
+    {
+        if (!running)
+            return;
+
+        float duration = Mathf.Max(0f, Time.unscaledTime - startedAt);
+        pendingResult = new MissionResult(success, duration, kills, lastCoins);
+        running = false;
+        Unsubscribe();
+
+        Debug.Log("[MissionRunTracker] 任务结束：" + (success ? "成功" : "失败")
+            + "，用时 " + duration.ToString("0.0") + " 秒，击杀 " + kills + "，金币 " + lastCoins + "。");
+
+        Completed?.Invoke(pendingResult.Value);
+    }
+
+    public static bool TryConsume(out MissionResult result)
+    {
+        if (!pendingResult.HasValue)
+        {
+            result = default;
+            return false;
+        }
+
+        result = pendingResult.Value;
+        pendingResult = null;
+        return true;
+    }
+
+    /// <summary>中途返回主菜单时丢弃这一局，避免下一次进入 LobbyRoom 被误判为任务成功。</summary>
+    public static void AbortCurrentRun()
+    {
+        if (!running && !pendingResult.HasValue)
+            return;
+
+        running = false;
+        startedAt = 0f;
+        kills = 0;
+        lastCoins = 0;
+        pendingResult = null;
+        Unsubscribe();
+        Debug.Log("[MissionRunTracker] 返回主菜单，已丢弃尚未结算的任务数据。");
+    }
+
+    private static void HandleEnemyDied(Enemy enemy)
+    {
+        if (running)
+            kills++;
+    }
+
+    private static void HandleCoinsChanged(int total)
+    {
+        if (running)
+            lastCoins = total;
+    }
+
+    private static void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        // 房主撤离时已在加载前调用 CompleteSuccess；客机靠进入 LobbyRoom 这一步记录成功。
+        // 失败已经由 MissionExtractGate 的读秒逻辑提前记录，因此不会被这里误判为成功。
+        if (running && scene.name == "LobbyRoom")
+            CompleteSuccess();
+    }
+
+    private static void Unsubscribe()
+    {
+        if (!listening)
+            return;
+
+        listening = false;
+        Enemy.AnyEnemyDied -= HandleEnemyDied;
+        SceneManager.sceneLoaded -= HandleSceneLoaded;
+        if (coinSource != null)
+            coinSource.Changed -= HandleCoinsChanged;
+        coinSource = null;
+    }
+}

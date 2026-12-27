@@ -43,6 +43,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     private SpriteRenderer sr;
     private Rigidbody2D rb;
     private Animator anim;
+    private NetworkPlayer networkPlayer;
 
     private int hp;
     private float invincibleUntil;
@@ -53,6 +54,15 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     public bool IsInvincible => Time.time < invincibleUntil;
     public int CurrentHp => hp;
     public int MaxHp => maxHp;
+    /// <summary>
+    /// 联机时房主机器上那个“别人的人物”只是远端影子，不能直接在这里扣血；
+    /// 真正的伤害要由房主发给 Owner，让拥有者在自己机器上执行。
+    /// </summary>
+    public bool IsRemoteNetworkProxy =>
+        networkPlayer != null && networkPlayer.IsSpawned && !networkPlayer.IsOwner;
+
+    /// <summary>这份 PlayerHealth 是否代表本机真正操控的玩家（单机也算）。</summary>
+    private bool IsLocalOwner => networkPlayer == null || !networkPlayer.IsSpawned || networkPlayer.IsOwner;
 
     // ═════════════════════════════ 生命周期 ═════════════════════════════
     private void Awake()
@@ -61,6 +71,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         sr = GetComponent<SpriteRenderer>();
         rb = GetComponent<Rigidbody2D>();
         anim = GetComponent<Animator>();
+        networkPlayer = GetComponent<NetworkPlayer>();
 
         hp = Mathf.Max(1, maxHp);
     }
@@ -105,6 +116,24 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     /// </summary>
     public void TakeDamage(int amount, Vector2 from, bool popUp)
     {
+        if (IsRemoteNetworkProxy) return;
+
+        // 联机时血量由服务器统一裁决：房主自己直接结算，客户端只发“我受伤了”的请求，
+        // 服务器扣血后再广播结果。这样两边不会各自扣一次，或者一边已经无敌另一边还在掉血。
+        if (networkPlayer != null && networkPlayer.IsSpawned)
+        {
+            if (networkPlayer.IsServer)
+                networkPlayer.ServerApplyDamage(amount, from, popUp);
+            else
+                networkPlayer.RequestDamageServerRpc(amount, from, popUp);
+            return;
+        }
+
+        ApplyLocalDamage(amount, popUp);
+    }
+
+    private void ApplyLocalDamage(int amount, bool popUp)
+    {
         if (IsDead || IsInvincible) return;
 
         hp -= Mathf.Max(1, amount);
@@ -117,6 +146,11 @@ public class PlayerHealth : MonoBehaviour, IDamageable
             return;
         }
 
+        PlayDamageFeedback(popUp);
+    }
+
+    private void PlayDamageFeedback(bool popUp)
+    {
         // 受击表现：向上弹一下 + 播 Hit 动画
         if (popUp && rb != null && hitPopSpeed > 0f)
             rb.linearVelocity = new Vector2(rb.linearVelocity.x, Mathf.Max(rb.linearVelocity.y, hitPopSpeed));
@@ -124,15 +158,85 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         if (playHitAnim && anim != null) anim.SetTrigger(HashHit);
     }
 
+    /// <summary>
+    /// 只由服务器调用：检查无敌帧、扣服务器的权威血量，并给房主自己的角色播受击表现。
+    /// 对远端玩家的影子只改血量，动画/输入由 Owner 收到 NetworkPlayer.HealthAppliedRpc 后自己播。
+    /// </summary>
+    internal bool ServerApplyDamage(int amount, bool popUp)
+    {
+        if (IsDead || IsInvincible) return false;
+
+        hp = Mathf.Max(0, hp - Mathf.Max(1, amount));
+        invincibleUntil = Time.time + invincibleTime;
+
+        if (hp <= 0)
+        {
+            hp = 0;
+            if (IsLocalOwner) pc.Die();
+        }
+        else if (IsLocalOwner)
+        {
+            PlayDamageFeedback(popUp);
+        }
+
+        return true;
+    }
+
+    /// <summary>服务器广播扣血结果后，每个客户端把自己这份血量镜像到新值；只有 Owner 播表现。</summary>
+    internal void ReceiveServerHealth(int newHp, bool popUp, bool died)
+    {
+        hp = died ? 0 : Mathf.Clamp(newHp, 1, maxHp);
+        invincibleUntil = Time.time + invincibleTime;
+
+        if (!IsLocalOwner) return;
+
+        if (died)
+        {
+            hp = 0;
+            pc.Die();
+        }
+        else
+        {
+            PlayDamageFeedback(popUp);
+        }
+    }
+
+    /// <summary>服务器把全队从任务带回大厅时调用：所有人满血，房主自己的角色立刻恢复操作。</summary>
+    internal void ServerReviveFull()
+    {
+        hp = Mathf.Max(1, maxHp);
+        invincibleUntil = Time.time + invincibleTime;
+
+        if (IsLocalOwner)
+            ReviveOwnerView();
+    }
+
+    /// <summary>客户端收到服务器的复活通知：更新镜像血量，Owner 自己复位输入和动画。</summary>
+    internal void ClientReceiveServerRevive()
+    {
+        hp = Mathf.Max(1, maxHp);
+        invincibleUntil = Time.time + invincibleTime;
+
+        if (IsLocalOwner)
+            ReviveOwnerView();
+    }
+
+    private void ReviveOwnerView()
+    {
+        if (sr != null) sr.enabled = true;
+        if (pc != null) pc.Revive();
+    }
+
     public void Heal(int amount)
     {
-        if (IsDead) return;
+        if (IsRemoteNetworkProxy || IsDead) return;
         hp = Mathf.Min(maxHp, hp + Mathf.Max(1, amount));
     }
 
     /// <summary>满血复活。复活后先给一段无敌时间，避免一睁眼就被怪贴脸打死。</summary>
     public void Revive()
     {
+        if (IsRemoteNetworkProxy) return;
         hp = Mathf.Max(1, maxHp);
         invincibleUntil = Time.time + invincibleTime;
 

@@ -1,0 +1,195 @@
+using System.Collections.Generic;
+using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>
+/// 联机大厅的开关层。它只负责把当前单机大厅交给 NetworkManager：
+/// - Host：本地开服，NetworkManager 用 PlayerPrefab 生成 Host 玩家；
+/// - Client：连接并等服务器生成自己的玩家；
+/// - 无论单人还是联机，普通大厅里的 Player 仍是单机基线，不去改它。
+/// 正式 UI/房间查询会在下一步接入这里，本脚本不自己画界面。
+/// </summary>
+[DisallowMultipleComponent]
+public sealed class LobbyNetworkCommands : MonoBehaviour
+{
+    public const ushort DefaultPort = 7777;
+    public const int MaxPlayers = 4;
+
+    public static LobbyNetworkCommands Instance { get; private set; }
+
+    [SerializeField] private string lastMessage = "";
+
+    private readonly List<GameObject> offlinePlayers = new List<GameObject>();
+    private NetworkManager manager;
+    private UnityTransport transport;
+
+    public string LastMessage => lastMessage;
+    public bool IsListening => manager != null && manager.IsListening;
+    public int ConnectedClientCount => manager != null ? manager.ConnectedClientsIds.Count : 0;
+
+    private void Awake()
+    {
+        Instance = this;
+        manager = GetComponent<NetworkManager>();
+        transport = GetComponent<UnityTransport>();
+        if (manager != null) manager.OnClientDisconnectCallback += HandleClientDisconnect;
+        SceneManager.sceneLoaded += HandleSceneLoaded;
+    }
+
+    private void OnDestroy()
+    {
+        if (manager != null) manager.OnClientDisconnectCallback -= HandleClientDisconnect;
+        SceneManager.sceneLoaded -= HandleSceneLoaded;
+        if (Instance == this)
+        {
+            Instance = null;
+        }
+    }
+
+    // 房主关闭房间后，客户端自己并不调用 Shutdown，而是收到这个回调后自动回主菜单。
+    private void HandleClientDisconnect(ulong clientId)
+    {
+        if (manager == null || manager.IsServer) return;
+        if (SessionMenuController.IsReturningToMainMenu) return;
+
+        Debug.Log("[LobbyNetworkCommands] 与主机断开连接，自动返回主菜单。", this);
+        if (SessionMenuController.Instance != null)
+            SessionMenuController.Instance.ReturnToMainMenuAfterDisconnect();
+    }
+
+    // 进入 Mission 后，场景里还带着给单人流程准备的原 Player。
+    // 联机时真正的玩家是 NetworkManager 生成的 NetworkPlayer，应该把原 Player 隐藏；
+    // 单机时不监听网络状态，什么都不做，保留原来的单人流程。
+    private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (manager != null && manager.IsListening)
+        {
+            DisableOfflinePlayers();
+
+            // 撤离成功或任务失败都会由 NetworkSceneManager 把全队带回大厅。
+            // 房主在切换完成后统一把服务器血量回满，并让各 Owner 复位死亡/输入状态。
+            if (manager.IsServer && scene.name == "LobbyRoom")
+                NetworkPlayer.ServerReviveAllInLobby();
+        }
+    }
+
+    /// <summary>本地开房。listenAddress 用 0.0.0.0 可接受局域网连接，同机测试用 127.0.0.1。</summary>
+    public bool StartHostLobby(string listenAddress = "0.0.0.0")
+    {
+        if (!CanStart())
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(listenAddress))
+        {
+            listenAddress = "0.0.0.0";
+        }
+
+        DisableOfflinePlayers();
+        transport.SetConnectionData("127.0.0.1", DefaultPort, listenAddress.Trim());
+        lastMessage = $"开房：监听 {listenAddress.Trim()}:{DefaultPort}";
+
+        bool started = manager.StartHost();
+        if (!started)
+        {
+            RestoreOfflinePlayers();
+            lastMessage = "开房失败，已恢复单机大厅。";
+            Debug.LogError("[LobbyNetworkCommands] NetworkManager.StartHost() 返回 false。", this);
+            return false;
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] {lastMessage}");
+        return true;
+    }
+
+    /// <summary>连接 Host 的大厅。此时还不能移动，等服务器生成 NetworkPlayer 后才接管输入。</summary>
+    public bool StartClientLobby(string address)
+    {
+        if (!CanStart())
+        {
+            return false;
+        }
+
+        address = string.IsNullOrWhiteSpace(address) ? "127.0.0.1" : address.Trim();
+        DisableOfflinePlayers();
+        transport.SetConnectionData(address, DefaultPort);
+        lastMessage = $"连接：{address}:{DefaultPort}";
+
+        bool started = manager.StartClient();
+        if (!started)
+        {
+            RestoreOfflinePlayers();
+            lastMessage = "连接失败，已恢复单机大厅。";
+            Debug.LogError("[LobbyNetworkCommands] NetworkManager.StartClient() 返回 false。", this);
+            return false;
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] {lastMessage}");
+        return true;
+    }
+
+    public void Shutdown()
+    {
+        if (manager != null && manager.IsListening)
+        {
+            manager.Shutdown();
+        }
+    }
+
+    private bool CanStart()
+    {
+        if (manager == null || transport == null)
+        {
+            lastMessage = "缺少 NetworkManager 或 UnityTransport。";
+            Debug.LogError("[LobbyNetworkCommands] " + lastMessage, this);
+            return false;
+        }
+
+        if (manager.IsListening || manager.IsServer || manager.IsClient)
+        {
+            lastMessage = "联机已经在进行中。";
+            return false;
+        }
+
+        return true;
+    }
+
+    // 单机基线里的 Player 没有 NetworkObject：开始联机前隐藏它，
+    // 真正的玩家由 NetworkManager 的 PlayerPrefab 生成。若启动失败则还原，保证单人不受影响。
+    private void DisableOfflinePlayers()
+    {
+        offlinePlayers.Clear();
+
+        foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsInactive.Include))
+        {
+            if (player.GetComponent<NetworkObject>() != null)
+            {
+                continue;
+            }
+
+            if (player.gameObject.activeSelf)
+            {
+                offlinePlayers.Add(player.gameObject);
+                player.gameObject.SetActive(false);
+            }
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] 已隐藏单机基线 Player：{offlinePlayers.Count} 个");
+    }
+
+    private void RestoreOfflinePlayers()
+    {
+        foreach (GameObject player in offlinePlayers)
+        {
+            if (player != null)
+            {
+                player.SetActive(true);
+            }
+        }
+
+        offlinePlayers.Clear();
+    }
+}

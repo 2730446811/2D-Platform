@@ -152,6 +152,7 @@ public class PlayerHealthBar : MonoBehaviour
     private bool ready;               // 有没有完成首次对齐（首次不给缓动，否则开局血条会从满往回退）
     private float nextPlayerSearch;
     private bool warnedNoPlayer;      // 「找不到玩家」只提醒一次，别每半秒刷一行
+    private bool hadPlayer;           // 曾经绑定过玩家；退出 Play 时引用被销毁，不再报“找不到玩家”
     private string cachedText;
     private bool textOwned;           // 脚本当前是否在接管文字（用来检测「刚放手 / 刚接管」的那一帧）
     private string textBeforeOwn;     // 接管之前 HealthText 里原本写的内容，放手时还给你
@@ -181,6 +182,7 @@ public class PlayerHealthBar : MonoBehaviour
     private void Awake()
     {
         ResolveRefs();
+        hadPlayer = player != null;
         FixFillType();
 
         // 引用没接上不能装没事：血条永远不动，比报错难查得多
@@ -236,6 +238,22 @@ public class PlayerHealthBar : MonoBehaviour
             if (drops[i].rt != null) Destroy(drops[i].rt.gameObject);
 
         drops.Clear();
+    }
+
+    /// <summary>
+    /// 联机时由本地 Owner 的 NetworkPlayer 调用，强制把血条指向自己的 PlayerHealth。
+    /// 默认的 Tag=Player 查找在多人场景里可能先找到别人，不能靠它决定“我的血条”。
+    /// </summary>
+    public void Bind(PlayerHealth target)
+    {
+        if (target == null) return;
+
+        player = target;
+        hadPlayer = true;
+        ready = false;
+        lastHp = target.CurrentHp;
+        if (fillImage == null) fillImage = FindFillImage();
+        if (valueText == null) valueText = GetComponentInChildren<TMP_Text>(true);
     }
 
     // ═════════════════════════════ 掉血瞬间 ═════════════════════════════
@@ -599,11 +617,15 @@ public class PlayerHealthBar : MonoBehaviour
             player = go.GetComponent<PlayerHealth>();
             if (player == null)
                 Debug.LogError($"[PlayerHealthBar] Tag = Player 的物体「{go.name}」上没有 PlayerHealth 组件，血量条永远读不到数据。", this);
+            else
+                hadPlayer = true;
             return;
         }
 
         // 只提醒一次，不刷屏。找不到玩家要么是延迟生成、要么就是真没放玩家
-        if (!warnedNoPlayer)
+        // 联机时由 NetworkPlayer 在场景加载回调里绑定本地玩家的 PlayerHealth；
+        // 它可能比 UI 的第一次 Update 晚一帧。给两秒宽限，避免刚进场景就刷一条假警告。
+        if (!warnedNoPlayer && !hadPlayer && Time.timeSinceLevelLoad >= 2f)
         {
             warnedNoPlayer = true;
             Debug.LogWarning("[PlayerHealthBar] 场景里暂时找不到 Tag = Player 的物体，血量条先空着。持续半秒一次地找，找到就接上。", this);

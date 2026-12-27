@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -257,28 +258,54 @@ public class PlayerAttack : MonoBehaviour
             return;
         }
 
-        target.TakeDamage(damage, transform.position);
+        NetworkEnemy networkEnemy = col.GetComponentInParent<NetworkEnemy>();
+        bool networkManaged = networkEnemy != null && networkEnemy.IsSpawned;
+        Vector2 requestImpulse = new Vector2(Facing, knockbackUp).normalized * knockback;
+
+        if (networkManaged)
+        {
+            // 联机敌人的血量和死亡只由房主结算。客户端只请求，不能再调用一次
+            // target.TakeDamage：那样客户端会先自己扣一遍血，房主再扣一遍，两边对不上。
+            // 房主自己攻击时直接进权威入口，并把自己记为最后一刀的归属者。
+            if (networkEnemy.IsServer)
+                networkEnemy.ApplyAuthoritativeDamage(
+                    damage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId);
+            else
+                networkEnemy.RequestDamageRpc(damage, transform.position, requestImpulse);
+        }
+        else
+        {
+            target.TakeDamage(damage, transform.position);
+
+            // 击退：只有动态刚体能被推动。
+            // hitLayers 默认是「全部层」，判定盒会同时框到地面（Static 刚体）和墙，
+            // 不加这个判断就会每次挥刀都对地面 AddForce 一次，纯属无效操作。
+            Rigidbody2D body = col.attachedRigidbody != null
+                ? col.attachedRigidbody
+                : col.GetComponentInParent<Rigidbody2D>();
+
+            if (body != null && body.bodyType == RigidbodyType2D.Dynamic && knockback > 0f)
+            {
+                Vector2 dir = new Vector2(Facing, knockbackUp).normalized;
+                body.AddForce(dir * knockback, ForceMode2D.Impulse);
+            }
+        }
+
         hitCountThisAttack++;
 
         if (debugHits)
         {
-            if (target is Enemy enemy)
+            if (networkManaged)
+            {
+                if (networkEnemy.IsServer)
+                    Debug.Log($"[攻击] 命中 {col.name}，房主已结算 {damage} 点伤害", col);
+                else
+                    Debug.Log($"[攻击] 命中 {col.name}，已请求房主结算 {damage} 点伤害", col);
+            }
+            else if (target is Enemy enemy)
                 Debug.Log($"[攻击] 命中 {col.name} → 剩 HP {enemy.CurrentHp}/{enemy.MaxHp}", enemy);
             else
                 Debug.Log($"[攻击] 命中 {col.name}（{target.GetType().Name}）", col);
-        }
-
-        // 击退：只有动态刚体能被推动。
-        // hitLayers 默认是「全部层」，判定盒会同时框到地面（Static 刚体）和墙，
-        // 不加这个判断就会每次挥刀都对地面 AddForce 一次，纯属无效操作。
-        Rigidbody2D body = col.attachedRigidbody != null
-            ? col.attachedRigidbody
-            : col.GetComponentInParent<Rigidbody2D>();
-
-        if (body != null && body.bodyType == RigidbodyType2D.Dynamic && knockback > 0f)
-        {
-            Vector2 dir = new Vector2(Facing, knockbackUp).normalized;
-            body.AddForce(dir * knockback, ForceMode2D.Impulse);
         }
 
         if (hitEffectPrefab != null)

@@ -1,4 +1,5 @@
 using System.Collections;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
 
@@ -67,6 +68,11 @@ public class AreaExit : MonoBehaviour
 
     private void OnTriggerEnter2D(Collider2D other)
     {
+        // 联机时由房主在 Update 里按“全体 NetworkPlayer 都进区域”统一判定。
+        // 旧逻辑只看一个 PlayerController，在多人模式下会让一个人先被传走。
+        if (IsNetworkSessionActive())
+            return;
+
         if (used || teleporting || countingDown)
             return;
 
@@ -90,12 +96,98 @@ public class AreaExit : MonoBehaviour
 
     private void OnTriggerExit2D(Collider2D other)
     {
+        if (IsNetworkSessionActive())
+            return;
+
         if (!countingDown || teleporting || waitingPlayer == null)
             return;
 
         PlayerController player = other.GetComponentInParent<PlayerController>();
         if (player == waitingPlayer)
             CancelCountdown();
+    }
+
+    private void Update()
+    {
+        if (!IsNetworkSessionActive())
+            return;
+
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager == null || !manager.IsServer || used || teleporting)
+            return;
+
+        UpdateNetworkExit();
+    }
+
+    private static bool IsNetworkSessionActive()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        return manager != null && manager.IsListening;
+    }
+
+    // 多人版只让房主判定：全体 NetworkPlayer 的 Transform 都在这块区域里才读秒。
+    // 读秒完不直接搬别人：用 ClientRpc 通知每个客户端搬自己的 Owner。
+    private void UpdateNetworkExit()
+    {
+        Collider2D zone = GetComponent<Collider2D>();
+        NetworkPlayer[] players = FindObjectsByType<NetworkPlayer>(FindObjectsInactive.Exclude);
+        if (zone == null || players.Length == 0)
+        {
+            if (countingDown)
+                CancelCountdown();
+            return;
+        }
+
+        int arrived = 0;
+        foreach (NetworkPlayer player in players)
+        {
+            if (player == null)
+                continue;
+
+            Vector3 position = player.transform.position;
+            Vector3 insideTest = new Vector3(position.x, position.y, zone.bounds.center.z);
+            if (zone.bounds.Contains(insideTest))
+                arrived++;
+        }
+
+        if (arrived < players.Length)
+        {
+            if (countingDown)
+                CancelCountdown();
+            return;
+        }
+
+        if (!countingDown)
+        {
+            countingDown = true;
+            remaining = Mathf.Max(0.1f, countdownSeconds);
+            Debug.Log("[AreaExit] 联机全员到齐（" + arrived + "/" + players.Length + "），开始 "
+                + remaining.ToString("0.0") + " 秒读秒。", this);
+        }
+
+        remaining -= Time.deltaTime;
+        if (remaining > 0f)
+            return;
+
+        countingDown = false;
+        remaining = 0f;
+
+        if (targetSpawn == null)
+        {
+            Debug.LogError("[AreaExit] 联机状态缺少 targetSpawn，已取消传送。", this);
+            return;
+        }
+
+        teleporting = true;
+        NetworkPlayer.BroadcastTeamTeleport(
+            targetSpawn.position,
+            targetMinBounds,
+            targetMaxBounds,
+            targetLightColor,
+            targetLightIntensity);
+        used = true;
+        teleporting = false;
+        Debug.Log("[AreaExit] 联机全员到齐，房主已广播全队传送到 " + targetSpawn.position, this);
     }
 
     /// <summary>玩家在倒计时中离开集合区、死亡或组件被停用时调用。</summary>

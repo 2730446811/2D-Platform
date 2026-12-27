@@ -1,4 +1,5 @@
 using System.Collections;
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
@@ -246,10 +247,38 @@ public class CoinItem : MonoBehaviour
         if (other == null) return null;
 
         var pc = other.GetComponentInParent<PlayerController>();
-        if (pc != null) return pc;
+        if (pc != null) return IsLocallyControlled(pc) ? pc : null;
 
         // 碰撞体挂在玩家的子物体上（比如武器、脚底触发器）时，靠 Tag 再找一次父级
-        return other.CompareTag("Player") ? other.GetComponentInParent<PlayerController>() : null;
+        pc = other.CompareTag("Player") ? other.GetComponentInParent<PlayerController>() : null;
+        return pc != null && IsLocallyControlled(pc) ? pc : null;
+    }
+
+    /// <summary>
+    /// 联机金币只生成在击杀者自己的客户端里，但场景里仍有其他玩家的碰撞体/控制器。
+    /// 磁吸和拾取都只认本地拥有的 NetworkPlayer，不能随便找一个远端 PlayerController 当磁铁。
+    /// 单人模式没有 NetworkPlayer，退回原来的全局查找。
+    /// </summary>
+    private static bool IsLocallyControlled(PlayerController pc)
+    {
+        if (pc == null) return false;
+        NetworkPlayer networkPlayer = pc.GetComponentInParent<NetworkPlayer>();
+        return networkPlayer == null || !networkPlayer.IsSpawned || networkPlayer.IsOwner;
+    }
+
+    private static PlayerController FindLocalMagnetPlayer()
+    {
+        NetworkPlayer[] networkPlayers = FindObjectsByType<NetworkPlayer>(FindObjectsInactive.Exclude);
+        if (networkPlayers.Length == 0)
+            return FindAnyObjectByType<PlayerController>();
+
+        for (int i = 0; i < networkPlayers.Length; i++)
+        {
+            NetworkPlayer np = networkPlayers[i];
+            if (np != null && np.IsSpawned && np.IsOwner)
+                return np.GetComponent<PlayerController>();
+        }
+        return null;
     }
 
     private void TryCollect(Collider2D other)
@@ -274,7 +303,7 @@ public class CoinItem : MonoBehaviour
         // 位置和速度都由磁吸改写，撒币的效果就完全不成立。
         if (Time.time < magnetReadyTime) return;
 
-        if (player == null) player = UnityEngine.Object.FindAnyObjectByType<PlayerController>();
+        if (player == null) player = FindLocalMagnetPlayer();
         if (player == null) return;
         if (skipWhenPlayerDead && player.IsDead) return;
 

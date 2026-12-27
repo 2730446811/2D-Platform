@@ -111,6 +111,9 @@ public class PlayerController : MonoBehaviour
     [Tooltip("攻击过程中是否允许跳跃")]
     public bool allowJumpWhileAttacking = false;
 
+    [Tooltip("攻击输入缓冲（秒）。冲刺中或攻击刚结束前提前按攻击，条件满足时自动出刀")]
+    [Min(0f)] public float attackInputBuffer = 0.15f;
+
     [Tooltip("攻击限速持续到动画的百分之几，要和 Animator 里 Attack 出口的 Exit Time 一致（默认 0.9）")]
     public float attackLockRatio = 0.9f;
 
@@ -231,6 +234,7 @@ public class PlayerController : MonoBehaviour
     private float attackLen = 0.3f;   // Attack 剪辑长度（秒）
     private float attackLockEnd;      // 攻击限速结束时刻
     private float attackReadyAt;      // 下次可攻击时刻
+    private float attackBufferedUntil; // 提前按下的攻击还等到什么时候
     private float attackFrameRate = 12f;   // Attack 剪辑帧率
     private float attackStartTime;         // 本次攻击开始的时刻
 
@@ -342,6 +346,7 @@ public class PlayerController : MonoBehaviour
             moveX = 0f;
             moveY = 0f;
             buffer = 0f;
+            attackBufferedUntil = 0f;
             SyncAnimator();
             return;
         }
@@ -369,7 +374,20 @@ public class PlayerController : MonoBehaviour
 
         if (enableSkills)
         {
-            if (attackAction.WasPressedThisFrame()) TryAttack();
+            if (attackAction.WasPressedThisFrame())
+            {
+                // 冲刺中按攻击不能立刻出刀，但记到冲刺结束再尝试；
+                // 攻击后摇快结束时提前按也一样，避免最后几帧的输入被吞掉。
+                attackBufferedUntil = Mathf.Max(Time.time + attackInputBuffer, dashing ? dashEndTime : 0f);
+                if (TryAttack()) attackBufferedUntil = 0f;
+            }
+
+            if (attackBufferedUntil > 0f)
+            {
+                if (Time.time > attackBufferedUntil) attackBufferedUntil = 0f;
+                else if (!dashing && TryAttack()) attackBufferedUntil = 0f;
+            }
+
             if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; Trigger(hHit); }
             if (deadAction.WasPressedThisFrame()) Die();
         }
@@ -555,6 +573,11 @@ public class PlayerController : MonoBehaviour
 
         // 冲刺要能打断攻击：否则攻击限速（attackMoveSpeed）会把冲刺速度又按回去
         attackLockEnd = 0f;
+        // 冲刺取消攻击后，必须同时清掉攻击后摇/再次攻击的限制。
+        // attackReadyAt 原本按整段攻击时长设置，不清掉的话，哪怕已经
+        // 用冲刺取消了攻击，冲刺结束后的短时间内仍会被它拦住。
+        attackReadyAt = 0f;
+        attackBufferedUntil = 0f;
         buffer = 0f;
 
         // ── 和单向平台的规则 ──
@@ -585,6 +608,11 @@ public class PlayerController : MonoBehaviour
         {
             nextGhostTime = 0f;
             TickGhost();     // 起点先留一个，不然冲刺第一帧看起来像"凭空起步"
+
+            // 残影是纯表现。网络只负责通知“我冲刺了”，各客户端用自己画面里
+            // 已经插值后的远端 Transform 生成残影，不传播每个残影的旧位置快照。
+            NetworkPlayer networkPlayer = GetComponent<NetworkPlayer>();
+            if (networkPlayer != null) networkPlayer.BroadcastDashStart();
         }
 
         return true;
@@ -749,19 +777,33 @@ public class PlayerController : MonoBehaviour
 
         nextGhostTime = Time.time + Mathf.Max(0.01f, dashTime / Mathf.Max(1, dashGhostCount));
 
+        SpawnDashGhost(transform.position, transform.rotation, transform.lossyScale, sr.flipX);
+    }
+
+    private void SpawnDashGhost(Vector3 position, Quaternion rotation, Vector3 scale, bool flipX)
+    {
+        if (sr == null) return;
+
         var go = new GameObject("DashGhost");
-        go.transform.SetPositionAndRotation(transform.position, transform.rotation);
-        go.transform.localScale = transform.lossyScale;
+        go.transform.SetPositionAndRotation(position, rotation);
+        go.transform.localScale = scale;
 
         var gsr = go.AddComponent<SpriteRenderer>();
         gsr.sprite = sr.sprite;
-        gsr.flipX = sr.flipX;
+        gsr.flipX = flipX;
         gsr.sharedMaterial = sr.sharedMaterial;
         gsr.sortingLayerName = sr.sortingLayerName;
         gsr.sortingOrder = sr.sortingOrder - 1;   // 压在角色下面，别盖住本体
         gsr.color = dashGhostColor;
 
         go.AddComponent<DashGhost>().Init(gsr, dashGhostColor, dashGhostLife);
+    }
+
+    /// <summary>联机时房主/其他客户端也补一份本地残影。只做表现，不改位置和玩法状态。</summary>
+    public void SpawnRemoteDashGhost(Vector3 position, Quaternion rotation, Vector3 scale, bool flipX)
+    {
+        if (!dashAfterimage) return;
+        SpawnDashGhost(position, rotation, scale, flipX);
     }
 
     /// <summary>
@@ -965,6 +1007,7 @@ public class PlayerController : MonoBehaviour
     {
         dead = true;
         attackLockEnd = 0f;
+        attackBufferedUntil = 0f;
         // 死的时候冲刺必须断掉，否则尸体还会滑一段。
         // 走 EndDash 而不是直接置 false，是为了把「向下冲」临时开的连续检测一并还原回来。
         if (dashing) EndDash();
@@ -988,6 +1031,7 @@ public class PlayerController : MonoBehaviour
         dead = false;
         attackLockEnd = 0f;
         attackReadyAt = 0f;
+        attackBufferedUntil = 0f;
         moveX = 0f;
         jumpCount = 0;
         falling = false;

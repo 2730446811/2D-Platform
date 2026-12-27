@@ -106,7 +106,9 @@ public class Spike : MonoBehaviour
 
         // 只认玩家：地面、墙、其他刺身上没有 PlayerHealth，直接跳过
         PlayerHealth player = other.GetComponentInParent<PlayerHealth>();
-        if (player == null || player.IsDead || player.IsInvincible) return;
+        // 联机时每台机器都会跑自己这份 Spike；房主上的远端玩家只是影子，跳过它，
+        // 由被扎的那台机器对自己的 Owner 结算。否则房主的刺会改影子并把它弹起来。
+        if (player == null || player.IsRemoteNetworkProxy || player.IsDead || player.IsInvincible) return;
 
         if (ignoreWhileDashing)
         {

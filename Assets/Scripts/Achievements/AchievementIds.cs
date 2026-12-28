@@ -1,5 +1,5 @@
 /// <summary>
-/// 成就 ID 与展示文案的唯一来源。ID 一旦发布不要再改，Steam 后台按同一个字符串配置。
+/// 成就 ID 与展示文案的唯一来源。ID 一旦发布不要再改，以免本地已解锁记录失效。
 /// 这一层是纯 C#，不依赖 UnityEngine，方便用控制台冒烟测试。
 /// </summary>
 public static class AchievementIds

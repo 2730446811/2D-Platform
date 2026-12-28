@@ -25,6 +25,7 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
 
     private NetworkPlayer boundPlayer;
     private bool choiceRequestInFlight;
+    private bool offerWasOpen;
 
     private void Awake()
     {
@@ -97,18 +98,24 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
 
         boundPlayer = null;
         choiceRequestInFlight = false;
+        offerWasOpen = false;
         if (window != null) window.SetActive(false);
     }
 
     private void HandleUpgradeOfferChanged(int[] offerIds)
     {
         choiceRequestInFlight = false;
+        bool hasOffer = offerIds != null && offerIds.Length > 0;
+        if (hasOffer && !offerWasOpen)
+            GameAudio.PlaySfx(SfxId.UpgradeReady, 0.68f);
+        offerWasOpen = hasOffer;
         Refresh(offerIds);
     }
 
     private void Refresh(int[] offerIds)
     {
         bool hasOffer = boundPlayer != null && offerIds != null && offerIds.Length > 0;
+        offerWasOpen = hasOffer;
         if (window != null) window.SetActive(hasOffer);
         if (!hasOffer) return;
 
@@ -160,6 +167,7 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
             if (choiceButtons[i] != null) choiceButtons[i].interactable = false;
         }
 
+        GameAudio.PlaySfx(SfxId.UpgradeChosen, 0.68f);
         boundPlayer.RequestUpgradeChoice(offerIds[optionIndex]);
     }
 

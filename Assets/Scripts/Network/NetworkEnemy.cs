@@ -225,4 +225,27 @@ public sealed class NetworkEnemy : NetworkBehaviour
         EnemyLoot loot = GetComponent<EnemyLoot>();
         if (loot != null) loot.SpawnCoinsAt(positions, velocities);
     }
+
+    /// <summary>
+    /// 由服务器发起一次全客户端都能听到的敌人音效。未生成的敌人（离线模式）直接本地播放。
+    /// 服务器先本地播放，再用 RPC 通知非服务器客户端，避免 Host 自己听不到或听到两遍。
+    /// </summary>
+    public void PlaySfxEverywhere(SfxId sfx, float volume = 1f, float pitch = 1f)
+    {
+        if (!IsSpawned)
+        {
+            GameAudio.PlaySfx(sfx, volume, pitch);
+            return;
+        }
+        if (!IsServer) return;
+
+        GameAudio.PlaySfx(sfx, volume, pitch);
+        PlaySfxEverywhereRpc((int)sfx, volume, pitch);
+    }
+
+    [Rpc(SendTo.NotServer)]
+    private void PlaySfxEverywhereRpc(int sfxId, float volume, float pitch)
+    {
+        GameAudio.PlaySfx((SfxId)sfxId, volume, pitch);
+    }
 }

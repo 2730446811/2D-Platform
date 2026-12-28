@@ -157,6 +157,17 @@ public class PlayerHealth : MonoBehaviour, IDamageable
             rb.linearVelocity = new Vector2(rb.linearVelocity.x, Mathf.Max(rb.linearVelocity.y, hitPopSpeed));
 
         if (playHitAnim && anim != null) anim.SetTrigger(HashHit);
+        // 四个受击变体随机播放；第一个仍使用旧 PlayerHurt 枚举，避免破坏外部调用。
+        SfxId hurtId;
+        switch (Random.Range(0, 4))
+        {
+            case 1: hurtId = SfxId.PlayerHurt2; break;
+            case 2: hurtId = SfxId.PlayerHurt3; break;
+            case 3: hurtId = SfxId.PlayerHurt4; break;
+            default: hurtId = SfxId.PlayerHurt; break;
+        }
+        GameAudio.PlaySfx(hurtId, 0.62f, 1f);
+        CombatFeedback.NotifyPlayerDamaged();
     }
 
     /// <summary>

@@ -80,15 +80,16 @@ public class InteractionManager : MonoBehaviour
             return;
         }
 
-        // 进游戏第一帧就该是关着的，否则面板和 [E] 会闪一下，而且面板会挡住鼠标点击
+        // 进游戏第一帧就该是关着的，否则面板和【E】会闪一下，而且面板会挡住鼠标点击
         dialogPanel.SetActive(false);
         promptText.gameObject.SetActive(false);
+        PixelFont.Apply(promptText);
 
         // 键位统一在 GameInput 里定义（含改键和存档），这里只取引用
         interactAction = GameInput.Interact;
         cancelAction = GameInput.Cancel;
 
-        // [E] 里那个字母跟着实际键位走，玩家把交互键改成 F 时提示不能还写 E
+        // 【E】里那个字母跟着实际键位走，玩家把交互键改成 F 时提示不能还写 E
         RefreshPromptKey();
     }
 
@@ -156,6 +157,7 @@ public class InteractionManager : MonoBehaviour
             // 不换目标、不挪提示 —— 目标在眼皮底下被另一个抢走会很怪
             if (cancelAction.WasPressedThisFrame())
             {
+                GameAudio.PlaySfx(SfxId.UiCancel, 0.4f);
                 CloseDialog();
                 return;
             }
@@ -247,7 +249,7 @@ public class InteractionManager : MonoBehaviour
     }
 
     /// <summary>
-    /// 提示里的键名跟着实际绑定走。交互键被改键成 F 之后，提示还写 [E] 就是在骗玩家。
+    /// 提示里的键名跟着实际绑定走。交互键被改键成 F 之后，提示还写【E】就是在骗玩家。
     /// 每帧只比一次字符串，没变就什么都不做 —— 直接赋 text 会触发 TMP 重建。
     /// 只取第一条绑定（键盘）；手柄玩家看到的是键盘键位，这是已知取舍。
     /// </summary>
@@ -261,7 +263,7 @@ public class InteractionManager : MonoBehaviour
         if (key == promptKeyShown) return;
 
         promptKeyShown = key;
-        promptText.text = "[" + key + "]";
+        promptText.text = "【" + key + "】";
     }
 
     private void SetPromptVisible(bool on)
@@ -292,6 +294,7 @@ public class InteractionManager : MonoBehaviour
         dialogPanel.SetActive(true);
         SetPromptVisible(false);
         dialogText.text = pages[0];
+        GameAudio.PlaySfx(SfxId.SignRead, 0.55f);
 
         // 锁输入只关「读键」这一层，重力、动画、落地检测照常跑（见 PlayerController.InputLocked）。
         // 默认不锁：玩家可以边走边读，走出 Range 面板自己关
@@ -316,6 +319,7 @@ public class InteractionManager : MonoBehaviour
         }
 
         dialogText.text = pages[pageIndex];
+        GameAudio.PlaySfx(SfxId.DialogPage, 0.5f);
 
         if (debugLog) Debug.Log($"[InteractionManager] 翻到第 {pageIndex + 1} / {pages.Length} 页", this);
     }

@@ -39,6 +39,10 @@ public static class MissionRunTracker
     private static MissionResult? pendingResult;
 
     public static bool HasPendingResult => pendingResult.HasValue;
+    public static bool IsRunning => running;
+    public static float ElapsedSeconds => running ? Mathf.Max(0f, Time.unscaledTime - startedAt) : 0f;
+    public static int Kills => running ? kills : 0;
+    public static int Coins => running ? lastCoins : 0;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -71,6 +75,28 @@ public static class MissionRunTracker
         Debug.Log("[MissionRunTracker] 任务统计开始。");
     }
 
+    /// <summary>
+    /// 单人读档时把统计的起点还原成检查点时的数值。先改 lastCoins 再同步 CoinUI，
+    /// 这样 SetCoins 触发的 Changed 差值为 0，不会把存档金币再次加进永久钱包。
+    /// </summary>
+    public static void RestoreRunState(float elapsedSeconds, int savedKills, int savedCoins)
+    {
+        if (!running)
+        {
+            Debug.LogWarning("[MissionRunTracker] 任务统计尚未开始，无法恢复计时/击杀/金币。");
+            return;
+        }
+
+        startedAt = Time.unscaledTime - Mathf.Max(0f, elapsedSeconds);
+        kills = Mathf.Max(0, savedKills);
+        lastCoins = Mathf.Max(0, savedCoins);
+        if (coinSource != null)
+            coinSource.SetCoins(lastCoins);
+
+        Debug.Log("[MissionRunTracker] 已恢复检查点统计：用时 " + elapsedSeconds.ToString("0.0")
+            + " 秒，击杀 " + kills + "，金币 " + lastCoins + "。");
+    }
+
     public static void CompleteSuccess()
     {
         Complete(true);
@@ -94,6 +120,7 @@ public static class MissionRunTracker
         Debug.Log("[MissionRunTracker] 任务结束：" + (success ? "成功" : "失败")
             + "，用时 " + duration.ToString("0.0") + " 秒，击杀 " + kills + "，金币 " + lastCoins + "。");
 
+        MissionSaveSystem.OnMissionEnded(success);
         Completed?.Invoke(pendingResult.Value);
     }
 

@@ -81,6 +81,14 @@ public class CameraFollow : MonoBehaviour
     [Tooltip("自动把正交尺寸调到「每个美术像素 = 整数个屏幕像素」。会改变视野大小，容易让人觉得画面突然变糊/变大")]
     public bool autoFitOrthoSize;
 
+    // ───────────────────────────── ⑦ 震屏 ─────────────────────────────
+    [Header("⑦ 震屏 Shake")]
+    [Tooltip("强震时的最大位移（世界单位）。0 = 关闭全部镜头震动")]
+    [Min(0f)] public float maxShakeOffset = 0.45f;
+
+    [Tooltip("震屏的噪声频率。数值越大，抖动越碎、越快")]
+    [Min(0.01f)] public float shakeFrequency = 28f;
+
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private Camera cam;
     private Rigidbody2D targetRb;
@@ -95,6 +103,12 @@ public class CameraFollow : MonoBehaviour
     // 因为 transform.position 开像素吸附后是量化值，速度状态会被污染，表现就是走两步卡一下。
     private Vector2 logicalPos;
     private bool hasLogicalPos;
+
+    // 震屏只叠加在最后写 transform 的位置上，不污染 logicalPos，也不会累积漂移。
+    private float shakeRemaining;
+    private float shakeDuration;
+    private float shakeStrength;
+    private float shakeSeed;
 
     private void Awake()
     {
@@ -163,6 +177,30 @@ public class CameraFollow : MonoBehaviour
         transform.position = p;
         velX = velY = velLook = 0f;
         lookCurrent = 0f;
+        shakeRemaining = 0f;
+        shakeDuration = 0f;
+        shakeStrength = 0f;
+    }
+
+    /// <summary>
+    /// 叠加一次镜头震动。strength 0~1，duration 秒；较强的震感会顶掉正在衰减的较弱震感。
+    /// 由 CombatFeedback 统一调用，也可在别的本地表现里直接调用。
+    /// </summary>
+    public void AddShake(float strength, float duration)
+    {
+        if (strength <= 0f || duration <= 0f || maxShakeOffset <= 0f) return;
+
+        float currentStrength = 0f;
+        if (shakeRemaining > 0f && shakeDuration > 0f)
+            currentStrength = shakeStrength * Mathf.Clamp01(shakeRemaining / shakeDuration);
+
+        float incoming = Mathf.Clamp01(strength);
+        if (incoming <= currentStrength) return;
+
+        shakeStrength = incoming;
+        shakeDuration = Mathf.Max(0.01f, duration);
+        shakeRemaining = shakeDuration;
+        shakeSeed = Random.value * 1000f;
     }
 
     private void Bind(Transform t)
@@ -224,6 +262,25 @@ public class CameraFollow : MonoBehaviour
         }
 
         if (pixelSnap) p = SnapToPixel(p);
+
+        // 先做像素吸附再做震屏：震动只在表现层短暂偏离像素网格，逻辑位置和最终相机归位不受影响。
+        if (shakeRemaining > 0f && shakeStrength > 0f && maxShakeOffset > 0f)
+        {
+            shakeRemaining = Mathf.Max(0f, shakeRemaining - dt);
+            float fade = shakeDuration > 0f ? shakeRemaining / shakeDuration : 0f;
+            if (fade > 0f)
+            {
+                float noiseTime = Time.unscaledTime * Mathf.Max(0.01f, shakeFrequency) + shakeSeed;
+                float nx = Mathf.PerlinNoise(noiseTime, 0.37f) * 2f - 1f;
+                float ny = Mathf.PerlinNoise(0.73f, noiseTime) * 2f - 1f;
+                Vector2 offset = new Vector2(nx, ny) * (maxShakeOffset * shakeStrength * fade);
+                p.x += offset.x;
+                p.y += offset.y;
+
+                // 不因震屏把画面甩出关卡边界；贴边时只保留能进入画面内部的那一半抖动。
+                if (useBounds) ApplyBounds(ref p);
+            }
+        }
 
         transform.position = p;      // z 原样保留
     }

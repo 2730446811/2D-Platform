@@ -170,6 +170,12 @@ public class EnemyBat : Enemy
 
     private float recoilUntil;        // 撞人回弹的截止时刻
     private int recoilDir;            // 回弹方向：+1 向右退，-1 向左退
+    private bool relentlessChase;     // 洞穴蝙蝠：不看视野、不放弃，始终追最近的活人
+    private float relentlessChaseSpeed;
+    private float nextRelentlessTargetTime;
+    private bool globalAggroLock;     // 波次怪全局锁敌：不看视野、不脱战、不放弃
+    private float nextGlobalAggroTargetTime;
+    private float nextWingSoundTime;
 
     // 转身冷却：贴着墙时不加冷却会每帧来回翻向，原地抽搐
     private const float TurnCooldown = 0.12f;
@@ -195,15 +201,18 @@ public class EnemyBat : Enemy
         lastStuckPos = rb.position;
         lastStuckCheck = Time.time;
         nextTargetTime = 0f;
+        nextWingSoundTime = Time.time + Random.Range(0f, 0.35f);
         chaseProgressTime = Time.time;
         if (target != null) targetHealth = target.GetComponent<PlayerHealth>();
+
+        IgnoreSlimeBatPhysicalCollision();
     }
 
     protected override void OnMove()
     {
         // 撞完玩家正在后撤：这段时间完全不接管 AI，否则追击逻辑会立刻把它拉回玩家身上，
         // 表现就是「撞一下、抖一下」，看不出回弹。
-        if (Time.time < recoilUntil)
+        if (Time.time < recoilUntil && !relentlessChase)
         {
             MoveRecoil();
             return;
@@ -213,8 +222,28 @@ public class EnemyBat : Enemy
 
         float vy = VerticalVelocity();
 
-        if (chasing && target != null) MoveChase(vy);
-        else MovePatrol(vy);
+        if (chasing && target != null)
+        {
+            PlayWingAudio(0.46f);
+            MoveChase(vy);
+        }
+        else
+        {
+            PlayWingAudio(0.65f);
+            MovePatrol(vy);
+        }
+    }
+
+    private void PlayWingAudio(float interval)
+    {
+        if (Time.time < nextWingSoundTime) return;
+        nextWingSoundTime = Time.time + interval + Random.Range(-0.04f, 0.04f);
+        float pitch = Random.Range(0.94f, 1.08f);
+        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
+        if (networkEnemy != null)
+            networkEnemy.PlaySfxEverywhere(SfxId.EnemyBatFlap, 0.24f, pitch);
+        else
+            GameAudio.PlaySfx(SfxId.EnemyBatFlap, 0.24f, pitch);
     }
 
     /// <summary>
@@ -248,6 +277,18 @@ public class EnemyBat : Enemy
     // ═════════════════════════════ 感知 ═════════════════════════════
     private void UpdateSight()
     {
+        if (relentlessChase)
+        {
+            UpdateRelentlessSight();
+            return;
+        }
+
+        if (globalAggroLock)
+        {
+            UpdateGlobalAggroLockSight();
+            return;
+        }
+
         bool provoked = Time.time < provokedUntil;
 
         if (target != null && targetHealth != null && !EnemyTargeting.IsAlive(targetHealth))
@@ -321,6 +362,70 @@ public class EnemyBat : Enemy
     }
 
     /// <summary>
+    /// 洞穴持续追猎：不受视野、距离、障碍遮挡、放弃冷却影响，自动锁定最近的存活玩家。
+    /// 每 0.2 秒重选一次最近目标，多人时不会一直追一个已经跑远的人。
+    /// </summary>
+    private void UpdateRelentlessSight()
+    {
+        if (target == null || targetHealth == null || !EnemyTargeting.IsAlive(targetHealth) ||
+            Time.time >= nextRelentlessTargetTime)
+        {
+            nextRelentlessTargetTime = Time.time + 0.2f;
+            PlayerHealth nearest = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
+            if (nearest != null && nearest != targetHealth) SetTarget(nearest);
+        }
+
+        if (targetHealth != null && EnemyTargeting.IsAlive(targetHealth))
+        {
+            chasing = true;
+            lastSeenTime = Time.time;
+            chaseCooldownUntil = 0f;
+            chaseProgressTime = Time.time;
+            lastChaseDistance = float.MaxValue;
+            provokedUntil = Time.time + 9999f;
+        }
+        else
+        {
+            chasing = false;
+            lastSeenTime = -999f;
+        }
+    }
+
+    /// <summary>
+    /// 波次怪全局强行锁敌：不受视野、距离、遮挡、脱战和放弃冷却影响，
+    /// 始终追最近的存活玩家。和洞穴“持续追猎”共用脱战豁免，但保留普通蝙蝠的移速与撞人回弹。
+    /// </summary>
+    private void UpdateGlobalAggroLockSight()
+    {
+        if (targetHealth == null || !EnemyTargeting.IsAlive(targetHealth) ||
+            Time.time >= nextGlobalAggroTargetTime)
+        {
+            nextGlobalAggroTargetTime = Time.time + Mathf.Max(0.1f, retargetInterval);
+            PlayerHealth nearest = EnemyTargeting.FindNearestAlive(
+                Center, 10000f, 0f, targetHealth);
+            if (nearest != null && nearest != targetHealth) SetTarget(nearest);
+        }
+
+        if (targetHealth != null && EnemyTargeting.IsAlive(targetHealth))
+        {
+            target = targetHealth.transform;
+            chasing = true;
+            lastSeenTime = Time.time;
+            chaseCooldownUntil = 0f;
+            chaseProgressTime = Time.time;
+            lastChaseDistance = float.MaxValue;
+            provokedUntil = Time.time + 9999f;
+        }
+        else
+        {
+            target = null;
+            targetHealth = null;
+            chasing = false;
+            lastSeenTime = -999f;
+        }
+    }
+
+    /// <summary>
     /// 是否还应该继续追当前目标。只看“活着且在追击半径内”，不要求视线或朝向；
     /// 视线/朝向锥只用于第一次发现目标，避免玩家跳过蝙蝠头顶后它马上丢失目标飞回巡逻。
     /// </summary>
@@ -381,6 +486,42 @@ public class EnemyBat : Enemy
         target = playerHealth != null ? playerHealth.transform : null;
         chaseProgressTime = Time.time;
         lastChaseDistance = float.MaxValue;
+    }
+
+    /// <summary>生成后立即锁定最近的存活玩家（洞穴开局索敌用）。</summary>
+    public void ForceAggro()
+    {
+        provokedUntil = Time.time + 9999f;
+        chaseCooldownUntil = 0f;
+        lastSeenTime = Time.time;
+        chaseProgressTime = Time.time;
+        lastChaseDistance = float.MaxValue;
+        PlayerHealth nearest = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
+        if (nearest != null) SetTarget(nearest);
+        chasing = targetHealth != null && EnemyTargeting.IsAlive(targetHealth);
+    }
+
+    /// <summary>
+    /// 洞穴蝙蝠专用：设置持续追猎速度，并启用无视视野/距离的永久追击。
+    /// speed ≤ 0 时恢复普通蝙蝠 AI。
+    /// </summary>
+    public void SetRelentlessChase(float speed)
+    {
+        relentlessChase = speed > 0f;
+        relentlessChaseSpeed = Mathf.Max(0.1f, speed);
+        nextRelentlessTargetTime = 0f;
+        if (relentlessChase) ForceAggro();
+    }
+
+    public override void SetGlobalAggroLock(bool enabled)
+    {
+        if (globalAggroLock == enabled) return;
+
+        globalAggroLock = enabled;
+        if (!enabled) return;
+
+        nextGlobalAggroTargetTime = 0f;
+        UpdateGlobalAggroLockSight();
     }
 
     private bool CanSeeCurrentTarget()
@@ -552,15 +693,17 @@ public class EnemyBat : Enemy
 
         Vector2 to = targetPoint - Center;
         float dist = to.magnitude;
+        float pursuitSpeed = relentlessChase ? Mathf.Max(relentlessChaseSpeed, chaseSpeed) : chaseSpeed;
+        bool neverGivesUp = relentlessChase || globalAggroLock;
 
         // 追了这么久还没靠近，通常是被墙/平台隔开。先放弃一小会儿，
         // 不要贴着障碍物永远原地抖动。
-        if (dist < lastChaseDistance - 0.25f || dist <= stopDistance + 0.15f)
+        if (!neverGivesUp && (dist < lastChaseDistance - 0.25f || dist <= stopDistance + 0.15f))
         {
             lastChaseDistance = Mathf.Min(lastChaseDistance, dist);
             chaseProgressTime = Time.time;
         }
-        else if (Time.time - chaseProgressTime > chaseGiveUpTime)
+        else if (!neverGivesUp && Time.time - chaseProgressTime > chaseGiveUpTime)
         {
             chasing = false;
             lastSeenTime = -999f;
@@ -575,12 +718,12 @@ public class EnemyBat : Enemy
 
         // 接近 stopDistance 时平滑减速，不会冲过头再往回弹
         float t = Mathf.Clamp01((dist - stopDistance) / 0.5f);
-        Vector2 v = t > 0f ? to.normalized * (chaseSpeed * t) : Vector2.zero;
+        Vector2 v = t > 0f ? to.normalized * (pursuitSpeed * t) : Vector2.zero;
 
-        v = AvoidObstacle(v, chaseSpeed);
+        v = AvoidObstacle(v, pursuitSpeed);
 
         Vector2 separation = SeparationFromAllies();
-        float vx = Mathf.Clamp(v.x + separation.x, -chaseSpeed, chaseSpeed);
+        float vx = Mathf.Clamp(v.x + separation.x, -pursuitSpeed, pursuitSpeed);
         float vyWithSeparation = Mathf.Clamp(
             vy + Mathf.Clamp(separation.y, -1.2f, 1.2f) * 0.4f, -heightSpeed, heightSpeed);
         rb.linearVelocity = new Vector2(vx, vyWithSeparation);

@@ -89,6 +89,7 @@ public class DamageNumber : MonoBehaviour
     private void Awake()
     {
         tmp = GetComponent<TextMeshPro>();
+        PixelFont.Apply(tmp);
         rend = GetComponent<Renderer>();
 
         baseScale = transform.localScale;   // 预制体上缩放过的，动画在它基础上乘

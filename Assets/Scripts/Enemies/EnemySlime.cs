@@ -135,6 +135,7 @@ public class EnemySlime : Enemy
     private float nextTargetTime;
     private float chaseCooldownUntil;
     private float unreachableSince = -1f;
+    private bool globalAggroLock;
 
     private float baseHopSpeed;
     private float baseHopAngle;
@@ -175,6 +176,8 @@ public class EnemySlime : Enemy
         hGrounded = Animator.StringToHash(paramGrounded);
         WarnMissingParam(paramGrounded, hasGrounded, "Bool");
         if (hasGrounded) anim.SetBool(hGrounded, true);
+
+        IgnoreSlimeBatPhysicalCollision();
     }
 
     protected override void OnUpdate()
@@ -326,11 +329,18 @@ public class EnemySlime : Enemy
         rb.linearVelocity = new Vector2(dir * speed * 0.55f, speed);
         airborneUntil = Time.time + 0.05f;
         LogHop("脱困跳");
+        PlayJumpAudio();
     }
 
     // ═════════════════════════════ 索敌 ═════════════════════════════
     private void UpdateSight()
     {
+        if (globalAggroLock)
+        {
+            UpdateGlobalAggroLockSight();
+            return;
+        }
+
         if (target != null && !EnemyTargeting.IsAlive(target))
         {
             target = null;
@@ -391,6 +401,65 @@ public class EnemySlime : Enemy
             chasing = true;
             lastSeenTime = Time.time;
         }
+    }
+
+    /// <summary>
+    /// 波次怪全局强行锁敌：无视视野、距离、高度差、遮挡和脱战计时，始终追最近的存活玩家。
+    /// 地形仍然会限制史莱姆能跳到哪里，但它不会因为走不到或看不到而放弃目标。
+    /// </summary>
+    private void UpdateGlobalAggroLockSight()
+    {
+        if (target == null || !EnemyTargeting.IsAlive(target) ||
+            Time.time >= nextTargetTime)
+        {
+            nextTargetTime = Time.time + Mathf.Max(0.05f, retargetInterval);
+            PlayerHealth nearest = EnemyTargeting.FindNearestAlive(
+                Center, 10000f, 0f, target);
+            if (nearest != target)
+            {
+                target = nearest;
+                unreachableSince = -1f;
+            }
+        }
+
+        if (target != null && EnemyTargeting.IsAlive(target))
+        {
+            chasing = true;
+            lastSeenTime = Time.time;
+            chaseCooldownUntil = 0f;
+            unreachableSince = -1f;
+            provokedUntil = Time.time + 9999f;
+        }
+        else
+        {
+            target = null;
+            chasing = false;
+            lastSeenTime = -999f;
+        }
+    }
+
+    /// <summary>生成后立即锁定最近的存活玩家（洞穴开局索敌用），不等待视线检测。</summary>
+    public void ForceAggro()
+    {
+        provokedUntil = Time.time + 9999f;
+        nextTargetTime = Time.time + 0.5f;
+        chaseCooldownUntil = 0f;
+        unreachableSince = -1f;
+        lastSeenTime = Time.time;
+        target = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
+        chasing = target != null && EnemyTargeting.IsAlive(target);
+    }
+
+    public override void SetGlobalAggroLock(bool enabled)
+    {
+        if (globalAggroLock == enabled) return;
+
+        globalAggroLock = enabled;
+        if (!enabled) return;
+
+        nextTargetTime = 0f;
+        unreachableSince = -1f;
+        UpdateGlobalAggroLockSight();
     }
 
     private bool CanSeeTarget(PlayerHealth playerHealth)
@@ -455,6 +524,17 @@ public class EnemySlime : Enemy
         rb.linearVelocity = new Vector2(dir * Mathf.Cos(rad) * hopSpeed, Mathf.Sin(rad) * hopSpeed);
         airborneUntil = Time.time + 0.05f;
         LogHop($"起跳 角度{hopAngle:F0}° 速度{hopSpeed:F1}");
+        PlayJumpAudio();
+    }
+
+    private void PlayJumpAudio()
+    {
+        float pitch = Random.Range(0.94f, 1.06f);
+        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
+        if (networkEnemy != null)
+            networkEnemy.PlaySfxEverywhere(SfxId.EnemySlimeJump, 0.28f, pitch);
+        else
+            GameAudio.PlaySfx(SfxId.EnemySlimeJump, 0.28f, pitch);
     }
 
     /// <summary>
@@ -492,7 +572,7 @@ public class EnemySlime : Enemy
         {
             if (unreachableSince < 0f) unreachableSince = Time.time;
 
-            if (Time.time - unreachableSince >= chaseUnreachableTime)
+            if (!globalAggroLock && Time.time - unreachableSince >= chaseUnreachableTime)
             {
                 LogHop("目标方向走不到，暂时放弃追击");
                 chasing = false;

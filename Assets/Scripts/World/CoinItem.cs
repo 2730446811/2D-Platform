@@ -363,6 +363,8 @@ public class CoinItem : MonoBehaviour
 
         if (pickupClip != null)
             AudioSource.PlayClipAtPoint(pickupClip, transform.position, clipVolume);
+        else
+            GameAudio.PlaySfx(SfxId.CoinPickup, 0.62f, 1f);
 
         if (debugLog)
             Debug.Log($"[CoinItem] 拾取 {value}，当前总数 {CoinUI.TotalCoins}", this);

@@ -18,6 +18,7 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         Fighting = 2,
         Resting = 3,
         Cleared = 4,
+        Stopped = 5,
     }
 
     [Serializable]
@@ -72,6 +73,19 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     [Range(1, 16)]
     [SerializeField] private int maxAliveEnemies = 12;
 
+    [Header("持续波次（任务一 B 区 / C 区洞穴用）")]
+    [Tooltip("开启后不会进入 Cleared；存活数低于上限时自动补下一批，只能由 StopAndClearServer 结束。")]
+    [SerializeField] private bool loopForever;
+    [Min(0f)]
+    [SerializeField] private float loopRefillDelay = 0.2f;
+    [Tooltip("生成后立刻锁定最近的存活玩家；适合开局就索敌的洞穴怪。")]
+    [SerializeField] private bool aggroOnSpawn;
+    [Tooltip("大于 0 时只对蝙蝠生效：覆盖追击速度，并忽略视野/追击半径/丢失与放弃判定，持续追最近的存活玩家。")]
+    [Min(0f)]
+    [SerializeField] private float relentlessBatChaseSpeed;
+    [Tooltip("默认开启：本波次生成的所有敌人永久强行锁定最近的存活玩家，不受视野、距离、遮挡、脱战和放弃判定影响。关闭后才回到普通索敌与上面的“生成后立刻锁定”规则。")]
+    [SerializeField] private bool forceGlobalAggro = true;
+
     private readonly NetworkVariable<int> phase = new NetworkVariable<int>(
         (int)WavePhase.Idle, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> currentWaveIndex = new NetworkVariable<int>(
@@ -86,6 +100,7 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     private int nextSpawnPointIndex;
     private float nextSpawnTime;
     private float nextWaveStartTime;
+    private float nextLoopRefillTime;
     private bool invalidConfigurationLogged;
     private bool warnedSpawnAreaFallback;
 
@@ -106,6 +121,7 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     public int RemainingEnemyCount => Mathf.Max(0, aliveEnemyCount.Value) + Mathf.Max(0, pendingSpawnCount.Value);
     public bool IsSequenceActive => Phase == WavePhase.Spawning || Phase == WavePhase.Fighting || Phase == WavePhase.Resting;
     public bool IsCleared => Phase == WavePhase.Cleared;
+    public bool LoopsForever => loopForever;
 
     public string CurrentWaveLabel
     {
@@ -226,6 +242,8 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
                 if (Time.time >= nextWaveStartTime)
                     StartWaveServer(CurrentWaveIndex + 1);
                 break;
+            case WavePhase.Stopped:
+                break;
         }
     }
 
@@ -253,17 +271,10 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         if (waveIndex < 0 || waveIndex >= WaveCount) return;
 
         WaveDefinition wave = waves[waveIndex];
-        spawnQueue.Clear();
         trackedAlive.Clear();
         if (wave != null && wave.groups != null)
         {
-            foreach (EnemySpawnGroup group in wave.groups)
-            {
-                if (group == null || group.prefab == null || group.count <= 0) continue;
-                if (group.prefab.GetComponent<NetworkObject>() == null) continue;
-                for (int i = 0; i < group.count; i++)
-                    spawnQueue.Enqueue(group.prefab);
-            }
+            EnqueueWaveServer(waveIndex);
         }
 
         currentWaveIndex.Value = waveIndex;
@@ -309,6 +320,23 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
                 networkObject.Spawn(true);
                 if (constrainEnemiesToContainment && TryGetContainmentRect(out Rect containment))
                     enemy.SetArenaClamp(containment);
+                if (forceGlobalAggro)
+                {
+                    // 全部波次（A 三波、B 循环波、C 两波与洞穴）统一走全局强行锁敌。
+                    enemy.SetGlobalAggroLock(true);
+                }
+                else if (aggroOnSpawn)
+                {
+                    EnemySlime slime = enemy as EnemySlime;
+                    if (slime != null) slime.ForceAggro();
+                    EnemyBat batAggro = enemy as EnemyBat;
+                    if (batAggro != null) batAggro.ForceAggro();
+                }
+                if (relentlessBatChaseSpeed > 0f)
+                {
+                    EnemyBat relentlessBat = enemy as EnemyBat;
+                    if (relentlessBat != null) relentlessBat.SetRelentlessChase(relentlessBatChaseSpeed);
+                }
                 trackedAlive.Add(enemy);
                 aliveEnemyCount.Value = trackedAlive.Count;
             }
@@ -316,7 +344,10 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
 
         nextSpawnTime = Time.time + Mathf.Max(0.05f, spawnInterval);
         if (spawnQueue.Count == 0)
+        {
             phase.Value = (int)WavePhase.Fighting;
+            nextLoopRefillTime = Time.time + Mathf.Max(0f, loopRefillDelay);
+        }
     }
 
     private void UpdateFightingServer()
@@ -325,8 +356,97 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         if (trackedAlive.Count > 0 && trackedAlive.RemoveWhere(e => e == null) > 0)
             aliveEnemyCount.Value = trackedAlive.Count;
 
+        if (loopForever)
+        {
+            RefillLoopServer();
+            return;
+        }
+
         if (trackedAlive.Count > 0 || aliveEnemyCount.Value > 0) return;
         FinishCurrentWaveServer();
+    }
+
+    /// <summary>
+    /// 循环波次：只补队列，不清场、不推进波次、不触发 SequenceCleared。
+    /// 存活怪达到上限时先等玩家杀到低于上限，再自动补下一批。
+    /// </summary>
+    private void RefillLoopServer()
+    {
+        if (spawnQueue.Count > 0)
+        {
+            if (Phase != WavePhase.Spawning) phase.Value = (int)WavePhase.Spawning;
+            return;
+        }
+
+        if (trackedAlive.Count >= Mathf.Max(1, maxAliveEnemies)) return;
+        if (Time.time < nextLoopRefillTime) return;
+
+        // 第 1 批由 StartWaveServer(0) 开始；之后每次补怪轮换到下一套配置，
+        // 这样 B 区循环能依次出三套组合，而 C 洞只有一套时仍永远回到 0。
+        int waveIndex = WaveCount > 0
+            ? (Mathf.Max(0, CurrentWaveIndex) + 1) % WaveCount
+            : 0;
+        currentWaveIndex.Value = waveIndex;
+        EnqueueWaveServer(waveIndex);
+        pendingSpawnCount.Value = spawnQueue.Count;
+        aliveEnemyCount.Value = trackedAlive.Count;
+        if (spawnQueue.Count <= 0)
+        {
+            phase.Value = (int)WavePhase.Fighting;
+            return;
+        }
+
+        phase.Value = (int)WavePhase.Spawning;
+        nextSpawnTime = Time.time + Mathf.Max(0.05f, spawnInterval);
+        Debug.Log($"[Wave] loop refill wave {waveIndex + 1}, queued={spawnQueue.Count}, alive={trackedAlive.Count}.", this);
+    }
+
+    /// <summary>把指定波次的敌人生成项填进队列；不碰存活列表和阶段。</summary>
+    private void EnqueueWaveServer(int waveIndex)
+    {
+        spawnQueue.Clear();
+        if (waves == null || waveIndex < 0 || waveIndex >= waves.Length) return;
+
+        WaveDefinition wave = waves[waveIndex];
+        if (wave == null || wave.groups == null) return;
+        foreach (EnemySpawnGroup group in wave.groups)
+        {
+            if (group == null || group.prefab == null || group.count <= 0) continue;
+            if (group.prefab.GetComponent<NetworkObject>() == null) continue;
+            for (int i = 0; i < group.count; i++)
+                spawnQueue.Enqueue(group.prefab);
+        }
+    }
+
+    /// <summary>
+    /// 服务器：任务流程要切场时立刻停掉持续波次，清掉本波次源生成的怪与待生成队列。
+    /// 不发送任何奖励、不触发 SequenceCleared；可安全地在已停止状态下重复调用。
+    /// </summary>
+    public void StopAndClearServer()
+    {
+        if (!IsSpawned || !IsServer) return;
+
+        Enemy[] toClear = new Enemy[trackedAlive.Count];
+        trackedAlive.CopyTo(toClear);
+        trackedAlive.Clear();
+        spawnQueue.Clear();
+        aliveEnemyCount.Value = 0;
+        pendingSpawnCount.Value = 0;
+        phase.Value = (int)WavePhase.Stopped;
+        nextSpawnTime = 0f;
+        nextWaveStartTime = 0f;
+
+        foreach (Enemy enemy in toClear)
+        {
+            if (enemy == null) continue;
+            NetworkObject networkObject = enemy.GetComponent<NetworkObject>();
+            if (networkObject != null && networkObject.IsSpawned)
+                networkObject.Despawn(true);
+            else
+                Destroy(enemy.gameObject);
+        }
+
+        Debug.Log($"[Wave] stopped and cleared, removed={toClear.Length}.", this);
     }
 
     private void HandleAnyEnemyDied(Enemy enemy)

@@ -446,6 +446,10 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         int slot = (int)(OwnerClientId % (ulong)LobbySpawnXs.Length);
         Vector3 point = new Vector3(LobbySpawnXs[slot], -2.77f, transform.position.z);
 
+        // 上一局任务从终点动画回大厅时可能还处于演出锁输入状态，回大厅必须复位。
+        if (IsOwner && controller != null) controller.InputLocked = false;
+        teamTeleportRunning = false;
+
         if (body != null)
         {
             body.linearVelocity = Vector2.zero;
@@ -464,8 +468,18 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
     private void PlaceAtMissionSpawnAndBindCamera()
     {
         int slot = (int)(OwnerClientId % (ulong)LobbySpawnXs.Length);
-        float x = 68.35f + (slot - 1.5f) * 1.2f;
-        Vector3 point = new Vector3(x, -4.81f, transform.position.z);
+        Vector3 point;
+        MissionOneFlow flow = FindAnyObjectByType<MissionOneFlow>();
+        Vector3 flowSpawn;
+        if (flow != null && flow.TryGetPlayerSpawnPoint(slot, out flowSpawn))
+        {
+            point = new Vector3(flowSpawn.x, flowSpawn.y, transform.position.z);
+        }
+        else
+        {
+            float x = 68.35f + (slot - 1.5f) * 1.2f;
+            point = new Vector3(x, -4.81f, transform.position.z);
+        }
 
         if (body != null)
         {
@@ -483,6 +497,16 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
 
         TryBindCamera();
         Debug.Log($"[NetworkPlayer] Mission 出生点 owner={OwnerClientId} slot={slot} point={point}", this);
+    }
+
+    /// <summary>任务流程只在结局读秒/传送/动画期间锁住本地 Owner 的操作，完成后必须解锁。</summary>
+    public void SetMissionFlowInputLock(bool locked)
+    {
+        if (!IsOwner || controller == null) return;
+        // 区域传送协程自己会锁输入，结束时恢复它进来前的状态。
+        // 传送途中刚好收到 Flow 阶段变化（例如 EnteringC）时，不能提前把锁解掉。
+        if (!locked && teamTeleportRunning) return;
+        controller.InputLocked = locked;
     }
 
     private void TryBindCamera()

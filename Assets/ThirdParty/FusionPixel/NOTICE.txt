@@ -1,0 +1,4 @@
+﻿Fusion Pixel 12px Proportional SC
+Original font: https://github.com/TakWolf/fusion-pixel-font (OFL-1.1, TakWolf)
+Obtained via Fontsource package @fontsource/fusion-pixel-12px-proportional-sc@5.3.1
+WOFF2 to OTF container conversion only; glyph data not modified.

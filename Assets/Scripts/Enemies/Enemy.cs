@@ -164,6 +164,27 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     protected float HalfHeight => Body != null ? Body.bounds.extents.y : 0.5f;
 
     /// <summary>
+    /// 史莱姆与蝙蝠共用 Enemy 层，物理矩阵允许它们彼此相撞；但史莱姆的“踩头”与落地检测只认史莱姆。
+    /// 不关掉这对实体的碰撞的话，史莱姆会被蝙蝠的碰撞体托在半空，却一直判定为未落地。
+    /// 新生成任意一方时都要和场上另一方补一遍忽略关系（生成顺序任意），只忽略这一对，保留史莱姆互踩。
+    /// </summary>
+    protected void IgnoreSlimeBatPhysicalCollision()
+    {
+        if (Body == null) return;
+
+        if (this is EnemySlime)
+        {
+            foreach (EnemyBat bat in FindObjectsByType<EnemyBat>(FindObjectsInactive.Exclude))
+                if (bat != null && bat.Body != null) Physics2D.IgnoreCollision(Body, bat.Body, true);
+        }
+        else if (this is EnemyBat)
+        {
+            foreach (EnemySlime slime in FindObjectsByType<EnemySlime>(FindObjectsInactive.Exclude))
+                if (slime != null && slime.Body != null) Physics2D.IgnoreCollision(Body, slime.Body, true);
+        }
+    }
+
+    /// <summary>
     /// 服务器：把这只怪限制在竞技场矩形内。只由波次生成器在生成后设置，
     /// 不改预制体、不依赖场景里的物理墙；客户端不需要调用（AI 不在客机跑）。
     /// </summary>
@@ -172,6 +193,13 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         arenaClampRect = worldRect;
         arenaClampActive = worldRect.width > 0.1f && worldRect.height > 0.1f;
     }
+
+    /// <summary>
+    /// 波次怪全局强行锁敌：开启后无视视野、距离、遮挡、脱战和“暂时放弃”条件，
+    /// 始终锁定最近的存活玩家。由 NetworkWaveDirector 在生成时统一开启；
+    /// 只由服务器调用（AI 不在客机运行）。
+    /// </summary>
+    public abstract void SetGlobalAggroLock(bool enabled);
 
     /// <summary>该方向是否已经顶到竞技场边缘（给史莱姆/蝙蝠的巡逻转向用）。</summary>
     protected bool ArenaBlocks(int testDirection)
@@ -382,10 +410,12 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         OnDamaged(from);     // ← 子类的钩子：被打后的仇恨、反击、逃跑
         Flash();
         SpawnBlood(from, 1f);
+        GameAudio.PlaySfx(SfxId.EnemyHit, 0.48f, UnityEngine.Random.Range(0.96f, 1.06f));
     }
 
     protected virtual void Die()
     {
+        GameAudio.PlaySfx(SfxId.EnemyDefeat, 0.62f, UnityEngine.Random.Range(0.96f, 1.04f));
         dead = true;
         hp = 0;
         hurtUntil = 0f;
@@ -395,6 +425,7 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         // 逻辑死亡：血条在这一刻就能清空，不必等尸体消失
         Died?.Invoke(this);
         AnyEnemyDied?.Invoke(this);
+        CombatFeedback.NotifyEnemyDefeated(transform.position);
 
         SpawnBlood(lastHitFrom, Mathf.Max(0f, deathBurstScale));   // 第一段：死亡瞬间的大爆发
 
@@ -452,6 +483,8 @@ public abstract class Enemy : MonoBehaviour, IDamageable
             ClearTrigger(hHit, hasHit);
             PlayTrigger(hDead, hasDead);
             OnDied();
+            GameAudio.PlaySfx(SfxId.EnemyDefeat, 0.62f, UnityEngine.Random.Range(0.96f, 1.04f));
+            CombatFeedback.NotifyEnemyDefeated(transform.position);
 
             if (deathBurstWaves > 1 || (destroyOnDeath && corpseFade > 0f))
                 StartCoroutine(DeathSequence(false));
@@ -463,6 +496,7 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         HealthChanged?.Invoke(hp, maxHp);
         Flash();
         SpawnBlood(from, 1f);
+        GameAudio.PlaySfx(SfxId.EnemyHit, 0.48f, UnityEngine.Random.Range(0.96f, 1.06f));
     }
 
     /// <summary>客户端的 Enemy.Update 被停用，网络受击闪色的褪色计时由 NetworkEnemy 代为收尾。</summary>

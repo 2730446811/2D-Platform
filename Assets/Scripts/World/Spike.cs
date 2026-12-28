@@ -126,6 +126,7 @@ public class Spike : MonoBehaviour
         // 按跳会被判成空中跳（吃掉二段跳），落地前跳不了 —— 就是「待在刺上走不掉」。
         // 想让刺把人弹开，调大 Bounce Up Speed，由下面 Bounce() 自己弹，高度可控。
         player.TakeDamage(damage, transform.position, false);
+        GameAudio.PlaySfx(SfxId.SpikeHit, 0.55f);
 
         // 已经扎死了就别再弹了，尸体该老老实实躺下（Die() 已经把速度清零）
         if (!player.IsDead)

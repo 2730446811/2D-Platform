@@ -15,6 +15,9 @@ public sealed class MissionExtractGate : MonoBehaviour
     [Header("撤离后返回的场景")]
     public string returnSceneName = "LobbyRoom";
 
+    [Tooltip("旧原型：全员到撤离区就成功回大厅。任务一接入新流程后由 Editor 关掉这个开关；全灭失败读秒仍然保留。")]
+    public bool allowExtraction = true;
+
     [Header("全员到齐后读秒")]
     [Min(0.1f)]
     public float countdownSeconds = 3f;
@@ -47,6 +50,9 @@ public sealed class MissionExtractGate : MonoBehaviour
 
     private void OnTriggerEnter2D(Collider2D other)
     {
+        if (!allowExtraction)
+            return;
+
         if (IsNetworkSessionActive())
             return;
 
@@ -78,6 +84,9 @@ public sealed class MissionExtractGate : MonoBehaviour
         if (used || transitioning)
             return;
 
+        if (!allowExtraction && countingDown)
+            CancelCountdown();
+
         if (IsNetworkSessionActive())
         {
             UpdateNetworkWipe();
@@ -85,7 +94,7 @@ public sealed class MissionExtractGate : MonoBehaviour
                 return;
 
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager != null && manager.IsServer)
+            if (manager != null && manager.IsServer && allowExtraction)
                 UpdateNetworkExtract();
             return;
         }

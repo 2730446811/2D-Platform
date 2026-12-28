@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 
 /// <summary>
-/// 本地文件后端：一行一个已解锁 ID。编辑器、离线演示和未接 Steam 的构建都用它。
+/// 本地文件后端：一行一个已解锁 ID，兼容编辑器和独立构建。
 /// 只依赖 BCL，方便冒烟测试。
 /// </summary>
 public sealed class LocalAchievementBackend : IAchievementBackend

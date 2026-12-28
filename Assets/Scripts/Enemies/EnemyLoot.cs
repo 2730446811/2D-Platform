@@ -117,6 +117,13 @@ public class EnemyLoot : MonoBehaviour
 
         if (count <= 0) return;
 
+        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
+        float coinPitch = Random.Range(0.95f, 1.05f);
+        if (networkEnemy != null)
+            networkEnemy.PlaySfxEverywhere(SfxId.CoinDrop, 0.32f, coinPitch);
+        else
+            GameAudio.PlaySfx(SfxId.CoinDrop, 0.32f, coinPitch);
+
         float upMin = Mathf.Min(minUpSpeed, maxUpSpeed);
         float upMax = Mathf.Max(minUpSpeed, maxUpSpeed);
 
@@ -140,7 +147,6 @@ public class EnemyLoot : MonoBehaviour
             velocities.Add(vel);
         }
 
-        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
         NetworkManager manager = NetworkManager.Singleton;
         if (manager != null && manager.IsListening && networkEnemy != null && networkEnemy.IsSpawned)
         {

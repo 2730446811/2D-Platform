@@ -1,5 +1,5 @@
 /// <summary>
-/// 成就后端边界。玩法层只说“尝试解锁”，不关心是本地文件还是 Steam。
+/// 成就后端边界。玩法层只说“尝试解锁”，不关心存储实现。
 /// </summary>
 public interface IAchievementBackend
 {

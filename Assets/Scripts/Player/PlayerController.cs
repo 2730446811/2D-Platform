@@ -237,6 +237,8 @@ public class PlayerController : MonoBehaviour
     private float attackBufferedUntil; // 提前按下的攻击还等到什么时候
     private float attackFrameRate = 12f;   // Attack 剪辑帧率
     private float attackStartTime;         // 本次攻击开始的时刻
+    private float nextFootstepTime;
+    private int footstepCounter;
 
     public bool IsGrounded => grounded;
     public bool IsDead => dead;
@@ -407,10 +409,25 @@ public class PlayerController : MonoBehaviour
 
     private void FixedUpdate()
     {
+        bool wasGrounded = grounded;
+        float impactSpeed = rb != null ? -rb.linearVelocity.y : 0f;
+
         // 起跳后短暂关闭地面检测，比"看竖直速度"稳：
         // 跑动时竖直速度会抖，用速度判断会把 grounded 误判成 false
         groundIgnore -= Time.fixedDeltaTime;
         grounded = groundIgnore <= 0f && CheckGrounded();
+
+        if (!dead && grounded && !wasGrounded && impactSpeed > 1.5f)
+        {
+            bool hard = impactSpeed >= 14.5f;
+            GameAudio.PlaySfx(
+                hard ? SfxId.PlayerLandHard : SfxId.PlayerLand,
+                hard ? 0.7f : 0.48f,
+                Mathf.Clamp(1.04f - impactSpeed * 0.012f, 0.86f, 1.04f));
+            if (hard)
+                CombatFeedback.NotifyHardLanding(impactSpeed);
+            nextFootstepTime = Time.time + 0.18f;
+        }
 
         // 下穿必须赶在下面「落地就重置跳跃次数」之前处理：它会把状态改成离地
         if (dropRequested)
@@ -471,11 +488,35 @@ public class PlayerController : MonoBehaviour
             }
         }
 
+        UpdateFootstepAudio();
         MoveHorizontally();
         TryJump();
         ApplyGravity();
         UpdateFalling();
         CarryWithPlatform();
+    }
+
+    private void UpdateFootstepAudio()
+    {
+        if (!grounded || dead || dashing || IsAttacking)
+        {
+            nextFootstepTime = Mathf.Max(nextFootstepTime, Time.time + 0.08f);
+            return;
+        }
+
+        float speed = rb != null ? Mathf.Abs(rb.linearVelocity.x) : 0f;
+        if (Mathf.Abs(moveX) < 0.1f || speed < 1.5f)
+        {
+            nextFootstepTime = Mathf.Max(nextFootstepTime, Time.time + 0.08f);
+            return;
+        }
+        if (Time.time < nextFootstepTime) return;
+
+        SfxId step = footstepCounter == 0 ? SfxId.PlayerFootstep1 :
+                     footstepCounter == 1 ? SfxId.PlayerFootstep2 : SfxId.PlayerFootstep3;
+        footstepCounter = (footstepCounter + 1) % 3;
+        GameAudio.PlaySfx(step, 0.28f, Random.Range(0.94f, 1.06f), (footstepCounter - 1) * 0.06f);
+        nextFootstepTime = Time.time + Mathf.Clamp(2.1f / Mathf.Max(1f, speed), 0.25f, 0.48f);
     }
 
     // ═════════════════════════════ 行为 ═════════════════════════════
@@ -525,6 +566,7 @@ public class PlayerController : MonoBehaviour
         grounded = false;
         falling = false;
         groundIgnore = 0.08f;
+        GameAudio.PlaySfx(SfxId.PlayerJump, airJump ? 0.42f : 0.5f, airJump ? 1.12f : 1f);
     }
 
     private void CutJump()
@@ -625,6 +667,7 @@ public class PlayerController : MonoBehaviour
             if (networkPlayer != null) networkPlayer.BroadcastDashStart();
         }
 
+        GameAudio.PlaySfx(SfxId.PlayerDash, 0.58f, 1f);
         return true;
     }
 
@@ -993,6 +1036,7 @@ public class PlayerController : MonoBehaviour
         attackLockEnd = Time.time + attackLen * Mathf.Clamp01(attackLockRatio);
         attackReadyAt = Time.time + attackLen + attackCooldown;
         anim.SetTrigger(hAttack);
+        GameAudio.PlaySfx(SfxId.PlayerAttack, 0.55f, 1f);
         return true;
     }
 
@@ -1017,6 +1061,11 @@ public class PlayerController : MonoBehaviour
     // ═════════════════════════════ 死亡 / 复活 ═════════════════════════════
     public void Die()
     {
+        if (!dead)
+        {
+            GameAudio.PlaySfx(SfxId.PlayerDeath, 0.72f, 1f);
+            CombatFeedback.NotifyPlayerDied();
+        }
         dead = true;
         attackLockEnd = 0f;
         attackBufferedUntil = 0f;

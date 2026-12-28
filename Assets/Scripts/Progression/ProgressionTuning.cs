@@ -32,7 +32,8 @@ public sealed class ProgressionTuning
     [Min(0.2f)] public float reviveHoldSeconds = 3f;
     [Min(0.1f)] public float reviveRange = 2.2f;
     [Range(0.05f, 1f)] public float reviveHealthFraction = 0.3f;
-    [Min(0f)] public float reviveInvincibilitySeconds = 1f;
+    [Tooltip("被队友救起后的无敌时间（秒）。")] [Min(0f)]
+    public float reviveInvincibilitySeconds = 2f;
 
     [Header("狙击枪基础值（升级加成另算）")]
     [Min(1)] public int baseSniperDamage = 4;

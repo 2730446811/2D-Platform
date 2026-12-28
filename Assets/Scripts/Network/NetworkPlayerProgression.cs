@@ -146,6 +146,16 @@ public sealed partial class NetworkPlayer
 
     private void HandleSharedExperienceChanged(int previous, int current)
     {
+        // 服务器每击杀一只怪就加共享经验；只有本机玩家自己的进度副本播一次，
+        // 不能让场景里其他玩家的 NetworkPlayer 副本重复播放。
+        if (IsOwner && IsSpawned && current > previous)
+        {
+            SfxId pickupId = UnityEngine.Random.value < 0.5f
+                ? SfxId.ExperiencePickup1
+                : SfxId.ExperiencePickup2;
+            GameAudio.PlaySfx(pickupId, 0.34f, UnityEngine.Random.Range(0.98f, 1.04f));
+        }
+
         OnProgressionChanged?.Invoke();
     }
 
@@ -592,6 +602,10 @@ public sealed partial class NetworkPlayer
     private void SniperTracerRpc(Vector2 from, Vector2 to)
     {
         SpawnSniperTracerLocal(from, to);
+        SfxId shotId = UnityEngine.Random.value < 0.5f ? SfxId.SniperShot : SfxId.SniperShot2;
+        GameAudio.PlaySfx(shotId, 0.66f, UnityEngine.Random.Range(0.97f, 1.03f));
+        if (IsOwner)
+            CombatFeedback.NotifySniperShot();
     }
 
     private static void SpawnSniperTracerLocal(Vector2 from, Vector2 to)

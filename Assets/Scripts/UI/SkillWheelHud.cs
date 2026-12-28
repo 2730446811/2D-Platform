@@ -400,7 +400,14 @@ public sealed class SkillWheelHud : MonoBehaviour
 
             Rect rect = new Rect(cx + offsets[slot].x - 96f, cy + offsets[slot].y - 50f, 192f, 100f);
             GUIStyle style = usable ? (hoveredSlot == slot ? slotHoverStyle : slotStyle) : slotDimStyle;
-            if (GUI.Button(rect, text, style))
+            Color previousBackground = GUI.backgroundColor;
+            if (usable && hoveredSlot == slot)
+                GUI.backgroundColor = new Color(1f, 0.89f, 0.7f, 1f);
+            else if (!usable)
+                GUI.backgroundColor = new Color(1f, 1f, 1f, 0.72f);
+            bool clicked = GUI.Button(rect, text, style);
+            GUI.backgroundColor = previousBackground;
+            if (clicked)
             {
                 if (skillIndex == NoSkill)
                 {
@@ -585,11 +592,45 @@ public sealed class SkillWheelHud : MonoBehaviour
         slotStyle = new GUIStyle(GUI.skin.button) { fontSize = font, alignment = TextAnchor.MiddleCenter, wordWrap = true };
         slotStyle.normal.textColor = new Color(0.93f, 0.97f, 1f);
         slotHoverStyle = new GUIStyle(slotStyle);
-        slotHoverStyle.normal.background = MakeTexture(new Color(0.18f, 0.5f, 0.46f, 0.95f));
-        slotHoverStyle.hover.background = slotHoverStyle.normal.background;
+        slotHoverStyle.normal.textColor = new Color(1f, 0.92f, 0.75f);
         slotDimStyle = new GUIStyle(slotStyle) { fontSize = Mathf.Max(16, font - 3) };
         slotDimStyle.normal.textColor = new Color(0.62f, 0.67f, 0.73f);
         noticeStyle = new GUIStyle(smallStyle) { alignment = TextAnchor.MiddleLeft };
+
+        // 四个方向槽都直接使用现有的 UI 框素材（暗底 + 浅棕边），不再画程序纯色块。
+        Texture2D frameTexture = UiAssetSkin.LoadTexture("UI/hud_tab_bg");
+        if (frameTexture != null)
+        {
+            UseFrame(boardStyle, frameTexture);
+            UseFrame(slotStyle, frameTexture);
+            UseFrame(slotHoverStyle, frameTexture);
+            UseFrame(slotDimStyle, frameTexture);
+        }
+
+        PixelFont.Apply(titleStyle);
+        PixelFont.Apply(sectionStyle);
+        PixelFont.Apply(bodyStyle);
+        PixelFont.Apply(smallStyle);
+        PixelFont.Apply(buttonStyle);
+        PixelFont.Apply(tabStyle);
+        PixelFont.Apply(tabActiveStyle);
+        PixelFont.Apply(slotStyle);
+        PixelFont.Apply(slotHoverStyle);
+        PixelFont.Apply(slotDimStyle);
+        PixelFont.Apply(noticeStyle);
+    }
+
+    private static void UseFrame(GUIStyle style, Texture2D frame)
+    {
+        style.normal.background = frame;
+        style.hover.background = frame;
+        style.active.background = frame;
+        style.focused.background = frame;
+        style.onNormal.background = frame;
+        style.onHover.background = frame;
+        style.onActive.background = frame;
+        style.onFocused.background = frame;
+        style.border = new RectOffset(6, 6, 6, 6);
     }
 
     private static Texture2D MakeTexture(Color color)

@@ -26,6 +26,10 @@ public sealed class MissionExtractGate : MonoBehaviour
     [Min(0.1f)]
     public float wipeCountdownSeconds = 3f;
 
+    [Header("倒计时界面（拖场景里的真实 UI 面板）")]
+    public SceneCountdownView extractCountdownView;
+    public SceneCountdownView wipeCountdownView;
+
     private bool countingDown;
     private bool transitioning;
     private bool used;
@@ -33,8 +37,6 @@ public sealed class MissionExtractGate : MonoBehaviour
     private bool wipeCountingDown;
     private float wipeRemaining;
     private PlayerController waitingPlayer;
-    private GUIStyle countdownStyle;
-    private GUIStyle wipeStyle;
 
     private void Start()
     {
@@ -46,6 +48,26 @@ public sealed class MissionExtractGate : MonoBehaviour
         CancelCountdown();
         wipeCountingDown = false;
         wipeRemaining = 0f;
+        if (extractCountdownView != null) extractCountdownView.Hide();
+        if (wipeCountdownView != null) wipeCountdownView.Hide();
+    }
+
+    private void LateUpdate()
+    {
+        bool wipeActive = wipeCountingDown && !used && !transitioning;
+        bool extractActive = countingDown && !used && !transitioning && !wipeActive;
+
+        if (wipeCountdownView != null)
+        {
+            if (wipeActive) wipeCountdownView.Show(wipeRemaining);
+            else wipeCountdownView.Hide();
+        }
+
+        if (extractCountdownView != null)
+        {
+            if (extractActive) extractCountdownView.Show(remaining);
+            else extractCountdownView.Hide();
+        }
     }
 
     private void OnTriggerEnter2D(Collider2D other)
@@ -163,6 +185,7 @@ public sealed class MissionExtractGate : MonoBehaviour
         transitioning = true;
         wipeCountingDown = false;
         wipeRemaining = 0f;
+        QuestSession.Instance?.ServerReturnToAccepted();
         MissionRunTracker.CompleteFailure();
         Debug.Log("[MissionExtractGate] 单机任务失败，加载 " + returnSceneName);
         SceneManager.LoadScene(returnSceneName);
@@ -229,6 +252,8 @@ public sealed class MissionExtractGate : MonoBehaviour
 
         if (!manager.IsServer)
             return;
+
+        QuestSession.Instance?.ServerReturnToAccepted();
 
         if (manager.SceneManager == null)
         {
@@ -361,56 +386,5 @@ public sealed class MissionExtractGate : MonoBehaviour
         countingDown = false;
         remaining = 0f;
         waitingPlayer = null;
-    }
-
-    // 读秒提示先沿用 AreaExit 的临时屏幕文字，后续可以替换成正式 UI。
-    private void OnGUI()
-    {
-        if (transitioning)
-            return;
-
-        if (wipeCountingDown)
-        {
-            if (wipeStyle == null)
-            {
-                wipeStyle = new GUIStyle(GUI.skin.label)
-                {
-                    alignment = TextAnchor.MiddleCenter,
-                    fontStyle = FontStyle.Bold
-                };
-                wipeStyle.normal.textColor = new Color(1f, 0.32f, 0.28f, 1f);
-                wipeStyle.fontSize = Mathf.Max(20, Mathf.RoundToInt(Screen.height * 0.032f));
-            }
-
-            Rect wipeBox = new Rect((Screen.width - 460f) * 0.5f, Screen.height * 0.18f, 460f, 72f);
-            Color oldWipeBackground = GUI.backgroundColor;
-            GUI.backgroundColor = new Color(0f, 0f, 0f, 0.72f);
-            GUI.Box(wipeBox, GUIContent.none);
-            GUI.backgroundColor = oldWipeBackground;
-            GUI.Label(wipeBox, "任务失败 · 全队倒下  " + Mathf.CeilToInt(Mathf.Max(0f, wipeRemaining))
-                + " 秒后返回大厅", wipeStyle);
-            return;
-        }
-
-        if (!countingDown)
-            return;
-
-        if (countdownStyle == null)
-        {
-            countdownStyle = new GUIStyle(GUI.skin.label)
-            {
-                alignment = TextAnchor.MiddleCenter,
-                fontStyle = FontStyle.Bold
-            };
-            countdownStyle.normal.textColor = Color.white;
-            countdownStyle.fontSize = Mathf.Max(18, Mathf.RoundToInt(Screen.height * 0.028f));
-        }
-
-        Rect box = new Rect((Screen.width - 360f) * 0.5f, Screen.height * 0.12f, 360f, 56f);
-        Color oldBackground = GUI.backgroundColor;
-        GUI.backgroundColor = new Color(0f, 0f, 0f, 0.65f);
-        GUI.Box(box, GUIContent.none);
-        GUI.backgroundColor = oldBackground;
-        GUI.Label(box, "撤离倒计时  " + Mathf.CeilToInt(Mathf.Max(0f, remaining)), countdownStyle);
     }
 }

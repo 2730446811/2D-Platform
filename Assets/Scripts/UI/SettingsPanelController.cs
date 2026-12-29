@@ -1,26 +1,49 @@
+using System;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// 主菜单的设置面板。挂在常驻对象（例如 Canvas）上，不要挂在 panel 自己身上。
+/// 设置面板控制器：挂在常驻对象（例如 SettingHost）上，把场景里真实摆好的设置面板拖进 panel 字段。
+/// 所有滑条、勾选框、下拉框都在场景/预制体里手动摆好并拖进对应字段，控制器只负责显隐、读写设置和关闭。
 /// 修改后立即应用并写 settings.json。
 /// </summary>
 public sealed class SettingsPanelController : MonoBehaviour
 {
+    public static bool IsAnyOpen { get; private set; }
+    public static bool WasClosedThisFrame => Time.frameCount == closedFrame;
+    private static int closedFrame = -1;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        IsAnyOpen = false;
+        closedFrame = -1;
+    }
+
     [Header("引用")]
     public GameObject panel;
     public Slider masterVolumeSlider;
     public Toggle fullscreenToggle;
     public Toggle vSyncToggle;
     public TMP_Text masterVolumeValueText;
-    [Header("音乐/音效音量（留空则运行时从总音量行复制）")]
+    [Header("音乐 / 音效音量")]
     public Slider musicVolumeSlider;
     public Slider sfxVolumeSlider;
     public TMP_Text musicVolumeValueText;
     public TMP_Text sfxVolumeValueText;
     public Button closeButton;
     public Button resetButton;
+
+    [Header("分辨率（TMP 下拉框，选项直接在场景/预制体里手改）")]
+    public TMP_Dropdown resolutionDropdown;
+
+    [Header("按键（大厅开启后可直接按 ESC 打开设置）")]
+    [SerializeField] private bool allowEscapeOpen;
+
+    private readonly List<Vector2Int> resolutionOptions = new List<Vector2Int>();
 
     private bool refreshing;
 
@@ -36,8 +59,6 @@ public sealed class SettingsPanelController : MonoBehaviour
         GameSettingsRuntime.EnsureInitialized();
         GameSettingsRuntime.Service.Changed += OnSettingsChanged;
 
-        EnsureVolumeControls();
-
         if (masterVolumeSlider != null)
             masterVolumeSlider.onValueChanged.AddListener(OnMasterVolumeChanged);
         if (musicVolumeSlider != null)
@@ -48,6 +69,11 @@ public sealed class SettingsPanelController : MonoBehaviour
             fullscreenToggle.onValueChanged.AddListener(OnFullscreenChanged);
         if (vSyncToggle != null)
             vSyncToggle.onValueChanged.AddListener(OnVSyncChanged);
+        if (resolutionDropdown != null)
+        {
+            BuildResolutionOptions();
+            resolutionDropdown.onValueChanged.AddListener(OnResolutionChanged);
+        }
         if (closeButton != null)
             closeButton.onClick.AddListener(Close);
         if (resetButton != null)
@@ -62,18 +88,41 @@ public sealed class SettingsPanelController : MonoBehaviour
             GameSettingsRuntime.Service.Changed -= OnSettingsChanged;
     }
 
-    /// <summary>给主菜单的“设置”按钮 OnClick 调用。</summary>
+    private void Update()
+    {
+        if (panel == null) return;
+
+        bool escapePressed = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
+        bool startPressed = Gamepad.current != null && Gamepad.current.startButton.wasPressedThisFrame;
+
+        if (panel.activeInHierarchy)
+        {
+            if (escapePressed || startPressed) Close();
+            return;
+        }
+
+        if (allowEscapeOpen && escapePressed && !LobbyBoardHud.IsBoardOpen &&
+            !LobbyInvitePanel.IsAnyOpen && !LobbyInvitePanel.WasClosedThisFrame)
+            Open();
+    }
+
+    /// <summary>给“设置”按钮的 OnClick 调用。</summary>
     public void Open()
     {
         if (panel == null) return;
+        IsAnyOpen = true;
         Refresh();
         panel.SetActive(true);
     }
 
     public void Close()
     {
-        if (panel != null)
+        if (panel != null && panel.activeSelf)
+        {
+            closedFrame = Time.frameCount;
             panel.SetActive(false);
+        }
+        if (IsAnyOpen) IsAnyOpen = false;
     }
 
     private void Refresh()
@@ -93,7 +142,71 @@ public sealed class SettingsPanelController : MonoBehaviour
             musicVolumeValueText.text = Mathf.RoundToInt(settings.musicVolume * 100f) + "%";
         if (sfxVolumeValueText != null)
             sfxVolumeValueText.text = Mathf.RoundToInt(settings.sfxVolume * 100f) + "%";
+        if (resolutionDropdown != null)
+        {
+            int index = resolutionOptions.IndexOf(new Vector2Int(settings.resolutionWidth, settings.resolutionHeight));
+            if (index >= 0) resolutionDropdown.SetValueWithoutNotify(index);
+        }
         refreshing = false;
+    }
+
+    /// <summary>
+    /// 读取场景/预制体里的 TMP_Dropdown 选项（文字写成“宽 × 高”，例如 1920 × 1080），不覆盖场景里手摆的选项；
+    /// 只有当前存档分辨率不在场景选项里时，才额外追加一项方便显示。
+    /// </summary>
+    private void BuildResolutionOptions()
+    {
+        resolutionOptions.Clear();
+
+        List<TMP_Dropdown.OptionData> sceneOptions = resolutionDropdown.options;
+        for (int i = 0; i < sceneOptions.Count; i++)
+        {
+            string label = sceneOptions[i] != null ? sceneOptions[i].text : string.Empty;
+            if (TryParseResolution(label, out Vector2Int parsed))
+            {
+                resolutionOptions.Add(parsed);
+            }
+            else
+            {
+                resolutionOptions.Add(Vector2Int.zero);
+                Debug.LogWarning("[SettingsPanel] 分辨率下拉选项“" + label + "”格式无法识别，请写成“宽 × 高”，例如 1920 × 1080。", this);
+            }
+        }
+
+        GameSettings current = GameSettingsRuntime.Service.Current;
+        Vector2Int saved = new Vector2Int(current.resolutionWidth, current.resolutionHeight);
+        if (!resolutionOptions.Contains(saved))
+        {
+            resolutionOptions.Add(saved);
+            resolutionDropdown.AddOptions(new List<string> { saved.x + " × " + saved.y });
+        }
+    }
+
+    private static bool TryParseResolution(string label, out Vector2Int size)
+    {
+        size = Vector2Int.zero;
+        if (string.IsNullOrEmpty(label)) return false;
+
+        string[] parts = label.Split(new[] { '×', 'x', 'X' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return false;
+        if (!int.TryParse(parts[0].Trim(), out int width) || !int.TryParse(parts[1].Trim(), out int height)) return false;
+        if (width <= 0 || height <= 0) return false;
+
+        size = new Vector2Int(width, height);
+        return true;
+    }
+
+    private void OnResolutionChanged(int index)
+    {
+        if (refreshing) return;
+        if (index < 0 || index >= resolutionOptions.Count) return;
+
+        Vector2Int size = resolutionOptions[index];
+        if (size.x <= 0 || size.y <= 0) return;
+        GameSettings next = GameSettingsRuntime.Service.Current.Clone();
+        next.resolutionWidth = size.x;
+        next.resolutionHeight = size.y;
+        GameSettingsRuntime.Service.Commit(next);
     }
 
     private void OnMasterVolumeChanged(float value)
@@ -147,78 +260,5 @@ public sealed class SettingsPanelController : MonoBehaviour
         GameSettingsRuntime.ResetToDefaults();
         Refresh();
     }
-
-    /// <summary>
-    /// 场景里只搭了一行音量滑条。音乐/音效两行沿用同样的视觉样式，
-    /// 在运行时从原行复制，场景不用手工再摆两排 UGUI。
-    /// </summary>
-    private void EnsureVolumeControls()
-    {
-        if (masterVolumeSlider == null || musicVolumeSlider != null) return;
-
-        Transform window = masterVolumeSlider.transform.parent;
-        if (window == null) return;
-
-        Transform labelSource = window.Find("MasterVolumeLabel");
-        Transform valueTextSource = masterVolumeValueText != null ? masterVolumeValueText.transform : null;
-
-        if (fullscreenToggle != null)
-            ShiftRow(fullscreenToggle.transform, -394f);
-        if (vSyncToggle != null)
-            ShiftRow(vSyncToggle.transform, -462f);
-
-        musicVolumeSlider = CloneSliderRow(masterVolumeSlider, window, -250f, "MusicVolumeSlider");
-        sfxVolumeSlider = CloneSliderRow(masterVolumeSlider, window, -322f, "SfxVolumeSlider");
-
-        if (labelSource != null)
-        {
-            CloneLabelValue(labelSource, window, -250f, "MusicVolumeLabel", "音乐音量");
-            CloneLabelValue(labelSource, window, -322f, "SfxVolumeLabel", "音效音量");
-        }
-
-        if (valueTextSource != null)
-        {
-            musicVolumeValueText = CloneValueText(valueTextSource, window, -250f, "MusicVolumeValue");
-            sfxVolumeValueText = CloneValueText(valueTextSource, window, -322f, "SfxVolumeValue");
-        }
-    }
-
-    private static Slider CloneSliderRow(Slider source, Transform window, float y, string cloneName)
-    {
-        Slider clone = Instantiate(source, window);
-        clone.name = cloneName;
-        clone.onValueChanged.RemoveAllListeners();
-        SetAnchoredY(clone.transform, y);
-        return clone;
-    }
-
-    private static TMP_Text CloneLabelValue(Transform source, Transform window, float y, string cloneName, string text)
-    {
-        Transform clone = Instantiate(source, window);
-        clone.name = cloneName;
-        SetAnchoredY(clone, y);
-        TMP_Text label = clone.GetComponent<TMP_Text>();
-        if (label != null) label.text = text;
-        return label;
-    }
-
-    private static TMP_Text CloneValueText(Transform source, Transform window, float y, string cloneName)
-    {
-        Transform clone = Instantiate(source, window);
-        clone.name = cloneName;
-        SetAnchoredY(clone, y);
-        return clone.GetComponent<TMP_Text>();
-    }
-
-    private static void SetAnchoredY(Transform target, float y)
-    {
-        RectTransform rect = target as RectTransform;
-        if (rect != null)
-            rect.anchoredPosition = new Vector2(rect.anchoredPosition.x, y);
-    }
-
-    private static void ShiftRow(Transform target, float y)
-    {
-        SetAnchoredY(target, y);
-    }
 }
+

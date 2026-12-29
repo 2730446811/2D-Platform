@@ -151,11 +151,14 @@ public class InteractionManager : MonoBehaviour
     // ═════════════════════════════ 每帧 ═════════════════════════════
     private void Update()
     {
+        // 大地图开着时暂停 F 交互 / 翻页，避免在地图下面触发对话或告示牌。
+        if (MissionMapUI.IsOpen) return;
+
         if (dialogOpen)
         {
             // 面板开着时：ESC 立刻关；E 翻页，翻过最后一页也关；走远自动关。
             // 不换目标、不挪提示 —— 目标在眼皮底下被另一个抢走会很怪
-            if (cancelAction.WasPressedThisFrame())
+            if (cancelAction.WasPressedThisFrame() && !MissionMapUI.WasClosedThisFrame)
             {
                 GameAudio.PlaySfx(SfxId.UiCancel, 0.4f);
                 CloseDialog();

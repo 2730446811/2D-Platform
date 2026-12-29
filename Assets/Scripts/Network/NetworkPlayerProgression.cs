@@ -319,9 +319,7 @@ public sealed partial class NetworkPlayer
         ClearUpgradeOffer();
         sniperCooldownRemaining = 0f; // Owner 的本地冷却会在换场景时自然结束；这里给小兜底
         nextSniperShotServerTime = 0f;
-        ResetSkillServerState();
-        ResetSkillLocalCooldownsRpc();
-        ApplyDerivedProgressionStats();
+                        ApplyDerivedProgressionStats();
         ServerResetRunSupplies();
         OnProgressionChanged?.Invoke();
     }
@@ -472,7 +470,7 @@ public sealed partial class NetworkPlayer
 
         if (activeWeaponSlot.Value != 2 || !sniperUnlocked.Value) return;
         InputAction attackAction = GameInput.Attack;
-        if (!SupplyHud.IsShopOpen && !SkillWheelHud.IsOpen && attackAction != null && attackAction.WasPressedThisFrame()
+        if (!SupplyHud.IsShopOpen && attackAction != null && attackAction.WasPressedThisFrame()
             && sniperCooldownRemaining <= 0f)
             TryFireSniper();
     }

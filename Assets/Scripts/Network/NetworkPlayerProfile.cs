@@ -1,0 +1,112 @@
+using Unity.Netcode;
+using UnityEngine;
+
+/// <summary>
+/// 局外基础属性同步（P3 遗留的档案成长部分）。
+/// 客户端把自己的 PlayerProfile 属性等级上报给服务器，服务器算出加成并同步给所有人；
+/// 法力恢复也在这里按服务器帧结算。
+/// </summary>
+public sealed partial class NetworkPlayer
+{
+    private readonly NetworkVariable<int> profileMaxHealthBonus = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> profileAttackBonus = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> profileMaxManaBonus = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> profileManaRegenBonus = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> profileMoveSpeedPercentBonus = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    private bool profileStatsInitialized;
+
+    public float ProfileManaRegenPerSecond => profileManaRegenBonus.Value;
+
+    private void InitializeProfileStats()
+    {
+        if (profileStatsInitialized) return;
+        profileStatsInitialized = true;
+
+        profileMaxHealthBonus.OnValueChanged += HandleProfileIntStatChanged;
+        profileAttackBonus.OnValueChanged += HandleProfileIntStatChanged;
+        profileMaxManaBonus.OnValueChanged += HandleProfileIntStatChanged;
+        profileManaRegenBonus.OnValueChanged += HandleProfileFloatStatChanged;
+        profileMoveSpeedPercentBonus.OnValueChanged += HandleProfileIntStatChanged;
+
+        if (IsOwner)
+        {
+            // 大厅任务台面板由 LobbyRoom 场景里的 LobbyBoardHud 控制器负责，这里不再运行时挂组件。
+            PublishProfileState();
+        }
+    }
+
+    private void DisposeProfileStats()
+    {
+        if (!profileStatsInitialized) return;
+        profileStatsInitialized = false;
+
+        profileMaxHealthBonus.OnValueChanged -= HandleProfileIntStatChanged;
+        profileAttackBonus.OnValueChanged -= HandleProfileIntStatChanged;
+        profileMaxManaBonus.OnValueChanged -= HandleProfileIntStatChanged;
+        profileManaRegenBonus.OnValueChanged -= HandleProfileFloatStatChanged;
+        profileMoveSpeedPercentBonus.OnValueChanged -= HandleProfileIntStatChanged;
+    }
+
+    private void HandleProfileIntStatChanged(int previous, int current)
+    {
+        if (IsSpawned) ApplyDerivedProgressionStats();
+    }
+
+    private void HandleProfileFloatStatChanged(float previous, float current)
+    {
+        if (IsSpawned) ApplyDerivedProgressionStats();
+    }
+
+    /// <summary>把本地档案里的成长结果上报给服务器。本地演示按设计文档 4.6：服务器信任客户端上报。</summary>
+    public void PublishProfileState()
+    {
+        if (!IsOwner || !IsSpawned) return;
+        PlayerProfileData profile = PlayerProfile.Data;
+        PublishProfileServerRpc(
+            profile.baseStatLevels[0], profile.baseStatLevels[1], profile.baseStatLevels[2],
+            profile.baseStatLevels[3], profile.baseStatLevels[4]);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void PublishProfileServerRpc(int healthLevel, int attackLevel, int manaLevel,
+        int regenLevel, int speedLevel)
+    {
+        if (!IsServer || !IsSpawned) return;
+        if (healthLevel < 0) healthLevel = 0;
+        if (attackLevel < 0) attackLevel = 0;
+        if (manaLevel < 0) manaLevel = 0;
+        if (regenLevel < 0) regenLevel = 0;
+        if (speedLevel < 0) speedLevel = 0;
+
+        healthLevel = Mathf.Min(healthLevel, ProfileCatalog.BaseStats[0].MaxLevel);
+        attackLevel = Mathf.Min(attackLevel, ProfileCatalog.BaseStats[1].MaxLevel);
+        manaLevel = Mathf.Min(manaLevel, ProfileCatalog.BaseStats[2].MaxLevel);
+        regenLevel = Mathf.Min(regenLevel, ProfileCatalog.BaseStats[3].MaxLevel);
+        speedLevel = Mathf.Min(speedLevel, ProfileCatalog.BaseStats[4].MaxLevel);
+
+        profileMaxHealthBonus.Value = healthLevel * ProfileCatalog.BaseStats[0].AmountPerLevel;
+        profileAttackBonus.Value = attackLevel * ProfileCatalog.BaseStats[1].AmountPerLevel;
+        profileMaxManaBonus.Value = manaLevel * ProfileCatalog.BaseStats[2].AmountPerLevel;
+        profileManaRegenBonus.Value = regenLevel * ProfileCatalog.BaseStats[3].AmountPerLevel;
+        profileMoveSpeedPercentBonus.Value = speedLevel * ProfileCatalog.BaseStats[4].AmountPerLevel;
+        Debug.Log("[Profile] player " + OwnerClientId + " profile applied: HP+" + profileMaxHealthBonus.Value
+            + " ATK+" + profileAttackBonus.Value + " MP+" + profileMaxManaBonus.Value
+            + " regen+" + profileManaRegenBonus.Value + " SPD+" + profileMoveSpeedPercentBonus.Value, this);
+    }
+
+    /// <summary>服务器帧：按「回响」等级缓慢恢复法力。</summary>
+    private void TickProfileRegenServer(float deltaTime)
+    {
+        if (!IsServer || !IsSpawned || health == null || health.IsDead) return;
+        if (profileManaRegenBonus.Value <= 0f) return;
+
+        float next = Mathf.Min(MaxMana, mana.Value + profileManaRegenBonus.Value * deltaTime);
+        if (next > mana.Value) mana.Value = next;
+    }
+}

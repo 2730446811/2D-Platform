@@ -40,17 +40,17 @@ public static class GameInput
     public static InputAction PotionHealth { get { EnsureInit(); return potionHealth; } }
     public static InputAction PotionMana { get { EnsureInit(); return potionMana; } }
     public static InputAction ShopBag { get { EnsureInit(); return shopBag; } }
-    public static InputAction SkillWheel { get { EnsureInit(); return skillWheel; } }
     public static InputAction Weapon1 { get { EnsureInit(); return weapon1; } }
     public static InputAction Weapon2 { get { EnsureInit(); return weapon2; } }
     public static InputAction SwitchBg { get { EnsureInit(); return switchBg; } }   // 切换背景
     public static InputAction Hit { get { EnsureInit(); return hit; } }     // 调试：播受击动画
     public static InputAction Dead { get { EnsureInit(); return dead; } }   // 调试：直接死
+    public static InputAction Map { get { EnsureInit(); return map; } }     // 任务一：开关地图（暂不进改键清单）
 
     // ═════════════════════════════ 内部状态 ═════════════════════════════
     private static bool ready;
-    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, switchBg, hit, dead;
-    private static InputAction potionHealth, potionMana, shopBag, skillWheel, weapon1, weapon2;
+    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, switchBg, hit, dead, map;
+    private static InputAction potionHealth, potionMana, shopBag, weapon1, weapon2;
 
     private static readonly List<InputAction> all = new List<InputAction>(18);
     private static readonly List<RebindTarget> rebindTargets = new List<RebindTarget>(24);
@@ -83,8 +83,8 @@ public static class GameInput
     private static void ResetStatics()
     {
         ready = false;
-        move = moveY = jump = attack = dash = drop = interact = cancel = switchBg = hit = dead = null;
-        potionHealth = potionMana = shopBag = skillWheel = weapon1 = weapon2 = null;
+        move = moveY = jump = attack = dash = drop = interact = cancel = switchBg = hit = dead = map = null;
+        potionHealth = potionMana = shopBag = weapon1 = weapon2 = null;
         all.Clear();
         rebindTargets.Clear();
     }
@@ -154,7 +154,6 @@ public static class GameInput
         potionHealth = new InputAction("PotionHealth", InputActionType.Button, "<Keyboard>/h");
         potionMana = new InputAction("PotionMana", InputActionType.Button, "<Keyboard>/g");
         shopBag = new InputAction("ShopBag", InputActionType.Button, "<Keyboard>/b");
-        skillWheel = new InputAction("SkillWheel", InputActionType.Button, "<Keyboard>/v");
         weapon1 = new InputAction("Weapon1", InputActionType.Button, "<Keyboard>/1");
         weapon2 = new InputAction("Weapon2", InputActionType.Button, "<Keyboard>/2");
 
@@ -165,6 +164,9 @@ public static class GameInput
         // 调试键：不进改键清单。正式版删之前先确认没有别的脚本在读它们
         hit = new InputAction("Hit", InputActionType.Button, "<Keyboard>/f9");
         dead = new InputAction("Dead", InputActionType.Button, "<Keyboard>/k");
+
+        // 任务一地图：只做开关，暂不加入改键清单，避免撑开设置面板现有固定布局。
+        map = new InputAction("Map", InputActionType.Button, "<Keyboard>/m");
 
         all.Add(move);
         all.Add(moveY);
@@ -177,12 +179,12 @@ public static class GameInput
         all.Add(potionHealth);
         all.Add(potionMana);
         all.Add(shopBag);
-        all.Add(skillWheel);
         all.Add(weapon1);
         all.Add(weapon2);
         all.Add(switchBg);
         all.Add(hit);
         all.Add(dead);
+        all.Add(map);
     }
 
     // ═════════════════════════════ 改键 ═════════════════════════════
@@ -211,7 +213,6 @@ public static class GameInput
         Add("血瓶", potionHealth, "<Keyboard>/h");
         Add("蓝瓶", potionMana, "<Keyboard>/g");
         Add("商店背包", shopBag, "<Keyboard>/b");
-        Add("技能轮盘（按住）", skillWheel, "<Keyboard>/v");
         Add("武器 1", weapon1, "<Keyboard>/1");
         Add("武器 2", weapon2, "<Keyboard>/2");
     }

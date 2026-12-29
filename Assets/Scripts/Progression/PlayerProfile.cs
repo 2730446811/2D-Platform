@@ -9,7 +9,6 @@ public sealed class PlayerProfileData
     public int version = 1;
     public int gold;
     public int[] baseStatLevels = new int[5];
-    public int[] skillRanks = new int[2];
 }
 
 /// <summary>
@@ -96,13 +95,9 @@ public static class PlayerProfile
         value.gold = Mathf.Max(0, value.gold);
         if (value.baseStatLevels == null || value.baseStatLevels.Length != ProfileCatalog.BaseStats.Length)
             value.baseStatLevels = ResizeLevels(value.baseStatLevels, ProfileCatalog.BaseStats.Length);
-        if (value.skillRanks == null || value.skillRanks.Length != ProfileCatalog.ActiveSkills.Length)
-            value.skillRanks = ResizeLevels(value.skillRanks, ProfileCatalog.ActiveSkills.Length);
 
         for (int i = 0; i < value.baseStatLevels.Length; i++)
             value.baseStatLevels[i] = Mathf.Clamp(value.baseStatLevels[i], 0, ProfileCatalog.BaseStats[i].MaxLevel);
-        for (int i = 0; i < value.skillRanks.Length; i++)
-            value.skillRanks[i] = Mathf.Clamp(value.skillRanks[i], 0, ProfileCatalog.ActiveSkills[i].MaxRank);
     }
 
     private static int[] ResizeLevels(int[] old, int length)
@@ -156,12 +151,6 @@ public static class PlayerProfile
         return Data.baseStatLevels[statIndex];
     }
 
-    public static int GetSkillRank(int skillIndex)
-    {
-        if (skillIndex < 0 || skillIndex >= Data.skillRanks.Length) return 0;
-        return Data.skillRanks[skillIndex];
-    }
-
     public static bool TryUpgradeBaseStat(int statIndex)
     {
         if (statIndex < 0 || statIndex >= ProfileCatalog.BaseStats.Length) return false;
@@ -170,20 +159,6 @@ public static class PlayerProfile
         if (current >= definition.MaxLevel || !CanAfford(definition.CostAtLevel(current))) return false;
         Data.gold -= definition.CostAtLevel(current);
         Data.baseStatLevels[statIndex] = current + 1;
-        Save();
-        return true;
-    }
-
-    public static bool TryUpgradeSkill(int skillIndex)
-    {
-        if (skillIndex < 0 || skillIndex >= ProfileCatalog.ActiveSkills.Length) return false;
-        int current = Data.skillRanks[skillIndex];
-        ActiveSkillDefinition definition = ProfileCatalog.ActiveSkills[skillIndex];
-        if (current >= definition.MaxRank) return false;
-        int cost = definition.CostToReachNextRank(current);
-        if (!CanAfford(cost)) return false;
-        Data.gold -= cost;
-        Data.skillRanks[skillIndex] = current + 1;
         Save();
         return true;
     }

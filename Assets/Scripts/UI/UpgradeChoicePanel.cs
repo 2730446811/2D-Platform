@@ -11,17 +11,10 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
 {
     [SerializeField] private GameObject window;
     [SerializeField] private Button[] choiceButtons = new Button[3];
-    [SerializeField] private Image[] choiceBackgrounds = new Image[3];
     [SerializeField] private TextMeshProUGUI[] choiceNames = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceMetaTexts = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceDescriptions = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceStackTexts = new TextMeshProUGUI[3];
-    [SerializeField] private TextMeshProUGUI hintText;
-
-    private static readonly Color CardBaseColor = new Color(0.075f, 0.12f, 0.18f, 0.98f);
-    private static readonly Color CommonColor = new Color(0.77f, 0.86f, 0.92f, 1f);
-    private static readonly Color RareColor = new Color(0.34f, 0.72f, 1f, 1f);
-    private static readonly Color EpicColor = new Color(0.75f, 0.48f, 1f, 1f);
 
     private NetworkPlayer boundPlayer;
     private bool choiceRequestInFlight;
@@ -81,11 +74,6 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
         boundPlayer = player;
         boundPlayer.OnUpgradeOfferChanged += HandleUpgradeOfferChanged;
         choiceRequestInFlight = false;
-        if (hintText != null)
-        {
-            hintText.text = "点击一张卡片确认升级 · 世界不会暂停 · 联机时每位玩家独立选择";
-        }
-
         Refresh(boundPlayer.CurrentUpgradeOfferIds);
     }
 
@@ -136,16 +124,7 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
             if (choiceNames[i] != null) choiceNames[i].text = definition.Name;
             if (choiceDescriptions[i] != null) choiceDescriptions[i].text = definition.Description;
             if (choiceMetaTexts[i] != null)
-            {
                 choiceMetaTexts[i].text = RarityName(definition.Rarity);
-                choiceMetaTexts[i].color = RarityColor(definition.Rarity);
-            }
-            if (choiceBackgrounds[i] != null)
-            {
-                Color tint = Color.Lerp(CardBaseColor, RarityColor(definition.Rarity), 0.20f);
-                tint.a = CardBaseColor.a;
-                choiceBackgrounds[i].color = tint;
-            }
             if (choiceStackTexts[i] != null)
             {
                 int stacks = boundPlayer.GetUpgradeStacks(definition.Id);
@@ -178,16 +157,6 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
             case UpgradeRarity.Rare: return "稀有";
             case UpgradeRarity.Epic: return "史诗";
             default: return "普通";
-        }
-    }
-
-    private static Color RarityColor(UpgradeRarity rarity)
-    {
-        switch (rarity)
-        {
-            case UpgradeRarity.Rare: return RareColor;
-            case UpgradeRarity.Epic: return EpicColor;
-            default: return CommonColor;
         }
     }
 }

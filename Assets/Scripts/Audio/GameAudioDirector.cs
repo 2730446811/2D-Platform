@@ -31,8 +31,22 @@ public sealed class GameAudioDirector : MonoBehaviour
     private readonly float[] sfxVoiceScales = new float[VoiceCount];
     private int nextSfxVoice;
 
-    private readonly AudioClip[] sfxClips = new AudioClip[System.Enum.GetValues(typeof(SfxId)).Length];
-    private readonly float[] nextAllowedSfxTime = new float[System.Enum.GetValues(typeof(SfxId)).Length];
+    // SfxId 枚举里可能有空号（例如原 SplashWater 的 21 号已移除），
+    // 所以数组长度要按「最大枚举值 + 1」来算，不能用枚举个数，否则末尾音效会越界。
+    private static readonly int SfxSlotCount = ComputeSfxSlotCount();
+
+    private static int ComputeSfxSlotCount()
+    {
+        int max = -1;
+        foreach (SfxId id in System.Enum.GetValues(typeof(SfxId)))
+        {
+            if ((int)id > max) max = (int)id;
+        }
+        return max + 1;
+    }
+
+    private readonly AudioClip[] sfxClips = new AudioClip[SfxSlotCount];
+    private readonly float[] nextAllowedSfxTime = new float[SfxSlotCount];
     private readonly Dictionary<string, AudioClip> musicClips = new Dictionary<string, AudioClip>();
     private readonly Dictionary<string, AudioClip> ambienceClips = new Dictionary<string, AudioClip>();
 
@@ -579,10 +593,11 @@ public sealed class GameAudioDirector : MonoBehaviour
         if (sfxClips[(int)SfxId.EndingChime] == null)
             sfxClips[(int)SfxId.EndingChime] = BuildEndingChime();
 
-        for (int i = 0; i < sfxClips.Length; i++)
+        // 只检查真实存在的枚举值，跳过 21 号这种已移除的空号
+        foreach (SfxId id in System.Enum.GetValues(typeof(SfxId)))
         {
-            if (sfxClips[i] == null)
-                Debug.LogWarning("[GameAudio] 缺少音效资源: " + (SfxId)i);
+            if (sfxClips[(int)id] == null)
+                Debug.LogWarning("[GameAudio] 缺少音效资源: " + id);
         }
     }
 

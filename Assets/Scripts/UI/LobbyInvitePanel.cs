@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TMPro;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -14,6 +15,17 @@ using UnityEngine.UI;
 /// </summary>
 public class LobbyInvitePanel : MonoBehaviour
 {
+    public static bool IsAnyOpen { get; private set; }
+    public static bool WasClosedThisFrame => Time.frameCount == closedFrame;
+    private static int closedFrame = -1;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        IsAnyOpen = false;
+        closedFrame = -1;
+    }
+
     [Header("初始显示")]
     [Tooltip("进入大厅先收起面板，按 E 靠近邀请台才打开。")]
     [SerializeField] private bool hideOnAwake = true;
@@ -24,9 +36,16 @@ public class LobbyInvitePanel : MonoBehaviour
     [SerializeField] private Button closeButton;
     [SerializeField] private TMP_Text bodyText;
 
-    [Header("标签颜色")]
-    [SerializeField] private Color selectedTabColor = new Color(0.24f, 0.78f, 1f, 1f);
-    [SerializeField] private Color normalTabColor = new Color(0.55f, 0.6f, 0.68f, 1f);
+    [Header("多人小页面")]
+    [SerializeField] private GameObject hostRoomPage;
+    [SerializeField] private TMP_Text hostRoomText;
+    [SerializeField] private GameObject joinRoomPage;
+    [SerializeField] private TMP_Text joinRoomText;
+
+    [Header("标签选中效果")]
+    [Tooltip("未选中的标签在场景原色基础上变暗的倍数；设为 1 表示完全保留场景颜色。")]
+    [Range(0.1f, 1f)]
+    [SerializeField] private float unselectedTabBrightness = 0.65f;
 
     [Header("网络可达性检测（临时预检）")]
     [Tooltip("这里只做一次 TCP 可达性探测；正式接入房间服务后，换成房间服务的健康检查地址。")]
@@ -48,15 +67,30 @@ public class LobbyInvitePanel : MonoBehaviour
     [SerializeField] private string joinAddress = "127.0.0.1";
 
     private bool listenersBound;
+    private string hostRoomInitialText;
+    private string joinRoomInitialText;
+    private Color singleTabBaseColor = Color.white;
+    private Color multiTabBaseColor = Color.white;
     private CancellationTokenSource probeCts;
     private int probeVersion;
     private bool multiPlayerReady;
     private bool showingNetworkState;
     private bool networkWasListening;
+    private bool lastNetworkWasServer;
     private int lastNetworkPlayerCount = -1;
 
     private void Awake()
     {
+        // 场景里手写的初始文案只记录一次，脚本只负责切换显示和刷新动态状态。
+        if (hostRoomText != null)
+            hostRoomInitialText = hostRoomText.text;
+        if (joinRoomText != null)
+            joinRoomInitialText = joinRoomText.text;
+
+        // 标签颜色以场景里手动设置的颜色为基准，脚本只在选中/未选中时调整亮度。
+        singleTabBaseColor = GetGraphicColor(singleTabButton);
+        multiTabBaseColor = GetGraphicColor(multiTabButton);
+
         BindListeners();
         if (hideOnAwake)
             gameObject.SetActive(false);
@@ -64,12 +98,14 @@ public class LobbyInvitePanel : MonoBehaviour
 
     private void OnEnable()
     {
+        IsAnyOpen = true;
         BindListeners();
         ShowSingleTab();
     }
 
     private void OnDisable()
     {
+        if (IsAnyOpen) IsAnyOpen = false;
         CancelProbe();
     }
 
@@ -106,6 +142,8 @@ public class LobbyInvitePanel : MonoBehaviour
 
     public void Close()
     {
+        if (!gameObject.activeSelf) return;
+        closedFrame = Time.frameCount;
         gameObject.SetActive(false);
     }
 
@@ -116,9 +154,10 @@ public class LobbyInvitePanel : MonoBehaviour
         showingNetworkState = false;
         networkWasListening = false;
         SetNetworkButtonsVisible(false);
+        SetMultiPagesVisible(false);
 
         if (bodyText != null)
-            bodyText.text = "【单人】\n\n邀请面板已经打开。\n单人邀请的按钮和说明会接在这里。";
+            bodyText.gameObject.SetActive(true);
 
         ApplyTabVisual(true);
         Debug.Log("[LobbyInvitePanel] 当前标签：单人。", this);
@@ -131,10 +170,12 @@ public class LobbyInvitePanel : MonoBehaviour
         showingNetworkState = false;
         networkWasListening = false;
         SetNetworkButtonsVisible(true);
+        SetMultiPagesVisible(true);
         SetNetworkButtonsInteractable(false);
+        RestoreRoomInitialTexts();
 
         if (bodyText != null)
-            bodyText.text = "【多人】\n\n正在检测网络连接……";
+            bodyText.gameObject.SetActive(false);
 
         ApplyTabVisual(false);
         Debug.Log("[LobbyInvitePanel] 当前标签：多人，开始联网检测。", this);
@@ -169,8 +210,8 @@ public class LobbyInvitePanel : MonoBehaviour
         {
             multiPlayerReady = false;
             SetNetworkButtonsInteractable(false);
-            if (bodyText != null)
-                bodyText.text = $"【多人】\n\n无法连接。\n原因：{result.Detail}\n\n请检查网络后，再次点击“多人”重试。\n联网失败时，多人功能不开启。";
+            SetHostText("无法创建房间。\n原因：" + result.Detail);
+            SetJoinText("无法加入房间。\n原因：" + result.Detail + "\n\n请检查网络后，重新点击“多人”重试。");
 
             Debug.Log("[LobbyInvitePanel] 联网检测失败：" + result.Detail, this);
             return;
@@ -178,9 +219,7 @@ public class LobbyInvitePanel : MonoBehaviour
 
         multiPlayerReady = true;
         SetNetworkButtonsInteractable(true);
-
-        if (bodyText != null)
-            bodyText.text = "【多人】\n\n网络连接正常。\n正在查询房间列表……\n\n下方可当房主，或按 Join Address 加入。";
+        SetJoinText("网络连接正常，正在搜索附近房间……");
 
         Debug.Log("[LobbyInvitePanel] 联网检测通过，开始查询房间：" + result.Detail, this);
 
@@ -207,18 +246,18 @@ public class LobbyInvitePanel : MonoBehaviour
 
     private void ShowRoomQueryResult(LanRoomQueryResult query)
     {
-        if (bodyText == null) return;
+        if (joinRoomText == null) return;
 
         if (!query.Succeeded)
         {
-            bodyText.text = $"【多人】\n\n网络连接正常，但房间查询失败。\n原因：{query.Error}\n\n请稍后再点“多人”重试。";
+            SetJoinText("搜索房间失败。\n原因：" + query.Error + "\n\n请稍后重新点击“多人”重试。");
             Debug.LogWarning("[LobbyInvitePanel] 房间查询失败：" + query.Error, this);
             return;
         }
 
         if (query.Rooms.Count == 0)
         {
-            bodyText.text = "【多人】\n\n网络连接正常。\n没有发现房间。\n\n先让房主创建房间，或稍后再点“多人”重试。";
+            SetJoinText("未发现附近房间。\n\n请先让房主创建房间，然后再点“多人”刷新。");
             Debug.Log("[LobbyInvitePanel] 房间查询完成：没有发现房间。", this);
             return;
         }
@@ -226,23 +265,21 @@ public class LobbyInvitePanel : MonoBehaviour
         const int maxShown = 5;
         int shown = Math.Min(query.Rooms.Count, maxShown);
         var sb = new StringBuilder();
-        sb.Append("【多人】\n\n网络连接正常，发现 ")
-          .Append(query.Rooms.Count)
-          .AppendLine(" 个房间：");
+        sb.Append("检测到 ").Append(query.Rooms.Count).AppendLine(" 个房间：");
 
         for (int i = 0; i < shown; i++)
         {
             LanRoomInfo room = query.Rooms[i];
             sb.Append(i + 1).Append(". ").Append(room.roomName)
-              .Append("   ").Append(room.playerCount).Append('/').Append(room.maxPlayers).AppendLine(" 人");
-            sb.Append("   房主：").Append(room.hostName).Append("   任务：").AppendLine(room.missionName);
+              .Append("  ").Append(room.playerCount).Append('/').Append(room.maxPlayers).AppendLine(" 人");
+            sb.Append("   房主：").Append(room.hostName).AppendLine();
+            sb.Append("   任务：").AppendLine(room.missionName);
         }
 
         if (query.Rooms.Count > shown)
             sb.Append("……还有 ").Append(query.Rooms.Count - shown).AppendLine(" 个房间未显示。");
 
-        sb.Append("\n（局域网发现；加入房间稍后接入）");
-        bodyText.text = sb.ToString();
+        SetJoinText(sb.ToString().TrimEnd());
 
         Debug.Log($"[LobbyInvitePanel] 房间查询完成：发现 {query.Rooms.Count} 个房间。", this);
     }
@@ -256,8 +293,7 @@ public class LobbyInvitePanel : MonoBehaviour
         LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
         if (commands == null)
         {
-            if (bodyText != null)
-                bodyText.text = "【多人】\n\n找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。";
+            SetHostText("找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。");
             Debug.LogError("[LobbyInvitePanel] 找不到 LobbyNetworkCommands.Instance。", this);
             return;
         }
@@ -266,14 +302,13 @@ public class LobbyInvitePanel : MonoBehaviour
         bool started = commands.StartHostLobby("0.0.0.0");
         if (!started)
         {
-            if (bodyText != null)
-                bodyText.text = "【多人】\n\n开房失败：" + commands.LastMessage;
+            SetHostText("创建房间失败：\n" + commands.LastMessage);
             return;
         }
 
         BeginShowingNetworkState();
-        // 开房/加入后邀请面板已经完成使命；继续盖在大厅上会让任务台等界面看起来"没反应"。
-        Close();
+        SetHostText("正在创建房间……");
+        SetJoinText("当前作为房主运行，\n无需加入其他房间。");
         Debug.Log("[LobbyInvitePanel] 房主已启动，等待其他玩家加入。", this);
     }
 
@@ -286,8 +321,7 @@ public class LobbyInvitePanel : MonoBehaviour
         LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
         if (commands == null)
         {
-            if (bodyText != null)
-                bodyText.text = "【多人】\n\n找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。";
+            SetJoinText("找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。");
             Debug.LogError("[LobbyInvitePanel] 找不到 LobbyNetworkCommands.Instance。", this);
             return;
         }
@@ -296,13 +330,13 @@ public class LobbyInvitePanel : MonoBehaviour
         bool started = commands.StartClientLobby(joinAddress);
         if (!started)
         {
-            if (bodyText != null)
-                bodyText.text = "【多人】\n\n加入失败：" + commands.LastMessage;
+            SetJoinText("加入失败：\n" + commands.LastMessage);
             return;
         }
 
         BeginShowingNetworkState();
-        Close();
+        SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
+        SetJoinText("正在连接房主：\n" + joinAddress + "……");
         Debug.Log("[LobbyInvitePanel] 正在连接房主：" + joinAddress + "。", this);
     }
 
@@ -312,11 +346,19 @@ public class LobbyInvitePanel : MonoBehaviour
         showingNetworkState = true;
         networkWasListening = false;
         lastNetworkPlayerCount = -1;
+        lastNetworkWasServer = false;
         SetNetworkButtonsInteractable(false);
     }
 
     private void Update()
     {
+        // 游戏模式面板打开时，ESC 优先关闭面板本身；本帧不再让设置/背包菜单响应同一按 ESC。
+        if (GameInput.Cancel.WasPressedThisFrame())
+        {
+            Close();
+            return;
+        }
+
         if (!showingNetworkState)
             return;
 
@@ -327,22 +369,39 @@ public class LobbyInvitePanel : MonoBehaviour
         if (commands.IsListening)
         {
             networkWasListening = true;
+            NetworkManager manager = NetworkManager.Singleton;
+            bool isServer = manager != null && manager.IsServer;
             int count = commands.ConnectedClientCount;
-            if (bodyText != null && count != lastNetworkPlayerCount)
+            if (count == lastNetworkPlayerCount && isServer == lastNetworkWasServer)
+                return;
+
+            lastNetworkPlayerCount = count;
+            lastNetworkWasServer = isServer;
+
+            if (isServer)
             {
-                lastNetworkPlayerCount = count;
-                bodyText.text =
-                    $"【多人】\n\n联机大厅运行中。\n已连接玩家：{count} / {LobbyNetworkCommands.MaxPlayers}\n\n" +
-                    (count > 1 ? "其他玩家已经加入。" : "等待其他玩家加入……") +
-                    $"\n\n加入地址：{joinAddress}";
+                SetHostText(
+                    $"当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}\n\n" +
+                    (count > 1 ? "其他玩家已加入。" : "等待其他玩家加入……") +
+                    $"\n\n加入地址：{joinAddress}");
+                SetJoinText("当前作为房主运行，\n无需加入其他房间。");
+            }
+            else
+            {
+                SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
+                SetJoinText(count >= 1
+                    ? $"已连接房主。\n当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}"
+                    : "正在连接房主：\n" + joinAddress + "……");
             }
         }
         else if (networkWasListening)
         {
             showingNetworkState = false;
             networkWasListening = false;
-            if (bodyText != null)
-                bodyText.text = "【多人】\n\n联机已停止，当前回到单机大厅。\n需要时可以重新选择“多人”再开房/加入。";
+            multiPlayerReady = false;
+            SetHostText("联机已停止。\n可重新点击“多人”重试。");
+            SetJoinText("联机已停止。\n可重新点击“多人”重试。");
+            SetNetworkButtonsInteractable(false);
 
             Debug.Log("[LobbyInvitePanel] 联机已停止。", this);
         }
@@ -354,6 +413,34 @@ public class LobbyInvitePanel : MonoBehaviour
             hostButton.gameObject.SetActive(visible);
         if (joinButton != null)
             joinButton.gameObject.SetActive(visible);
+    }
+
+    private void SetMultiPagesVisible(bool visible)
+    {
+        if (hostRoomPage != null)
+            hostRoomPage.SetActive(visible);
+        if (joinRoomPage != null)
+            joinRoomPage.SetActive(visible);
+    }
+
+    private void RestoreRoomInitialTexts()
+    {
+        if (hostRoomText != null)
+            hostRoomText.text = hostRoomInitialText;
+        if (joinRoomText != null)
+            joinRoomText.text = joinRoomInitialText;
+    }
+
+    private void SetHostText(string value)
+    {
+        if (hostRoomText != null)
+            hostRoomText.text = value;
+    }
+
+    private void SetJoinText(string value)
+    {
+        if (joinRoomText != null)
+            joinRoomText.text = value;
     }
 
     private void SetNetworkButtonsInteractable(bool interactable)
@@ -377,13 +464,27 @@ public class LobbyInvitePanel : MonoBehaviour
 
     private void ApplyTabVisual(bool singleSelected)
     {
-        SetButtonColor(singleTabButton, singleSelected ? selectedTabColor : normalTabColor);
-        SetButtonColor(multiTabButton, singleSelected ? normalTabColor : selectedTabColor);
+        SetButtonColor(singleTabButton, singleTabBaseColor, singleSelected);
+        SetButtonColor(multiTabButton, multiTabBaseColor, !singleSelected);
     }
 
-    private static void SetButtonColor(Button button, Color color)
+    private static Color GetGraphicColor(Button button)
     {
         if (button != null && button.targetGraphic != null)
-            button.targetGraphic.color = color;
+            return button.targetGraphic.color;
+        return Color.white;
+    }
+
+    private void SetButtonColor(Button button, Color baseColor, bool selected)
+    {
+        if (button == null || button.targetGraphic == null)
+            return;
+
+        float brightness = selected ? 1f : unselectedTabBrightness;
+        button.targetGraphic.color = new Color(
+            baseColor.r * brightness,
+            baseColor.g * brightness,
+            baseColor.b * brightness,
+            baseColor.a);
     }
 }

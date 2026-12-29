@@ -32,6 +32,9 @@ public class AreaExit : MonoBehaviour
     [Min(0.1f)]
     public float countdownSeconds = 3f;
 
+    [Header("倒计时界面（拖场景里的真实 UI 面板）")]
+    public SceneCountdownView countdownView;
+
     [Header("场景引用（留空则在启动时自动查找）")]
     public ScreenFader fader;
     public CameraFollow cameraFollow;
@@ -51,7 +54,6 @@ public class AreaExit : MonoBehaviour
     private float remaining;
     private PlayerController waitingPlayer;
     private Coroutine countdownRoutine;
-    private GUIStyle countdownStyle;
 
     private void Awake()
     {
@@ -64,6 +66,17 @@ public class AreaExit : MonoBehaviour
     private void OnDisable()
     {
         CancelCountdown();
+        if (countdownView != null) countdownView.Hide();
+    }
+
+    private void LateUpdate()
+    {
+        if (countdownView == null) return;
+
+        if (countingDown && !teleporting)
+            countdownView.Show(remaining);
+        else
+            countdownView.Hide();
     }
 
     private void OnTriggerEnter2D(Collider2D other)
@@ -200,6 +213,7 @@ public class AreaExit : MonoBehaviour
         waitingPlayer = null;
         countingDown = false;
         remaining = 0f;
+        if (countdownView != null) countdownView.Hide();
     }
 
     private IEnumerator CountdownThenTeleport(PlayerController player)
@@ -282,30 +296,5 @@ public class AreaExit : MonoBehaviour
         player.InputLocked = wasLocked;
         teleporting = false;
         used = true;
-    }
-
-    // 读秒提示先用最简单的屏幕文字，不依赖 HUD 结构；以后再接正式 UI。
-    private void OnGUI()
-    {
-        if (!countingDown || teleporting)
-            return;
-
-        if (countdownStyle == null)
-        {
-            countdownStyle = new GUIStyle(GUI.skin.label)
-            {
-                alignment = TextAnchor.MiddleCenter,
-                fontStyle = FontStyle.Bold
-            };
-            countdownStyle.normal.textColor = Color.white;
-            countdownStyle.fontSize = Mathf.Max(18, Mathf.RoundToInt(Screen.height * 0.028f));
-        }
-
-        Rect box = new Rect((Screen.width - 360f) * 0.5f, Screen.height * 0.12f, 360f, 56f);
-        Color oldBackground = GUI.backgroundColor;
-        GUI.backgroundColor = new Color(0f, 0f, 0f, 0.65f);
-        GUI.Box(box, GUIContent.none);
-        GUI.backgroundColor = oldBackground;
-        GUI.Label(box, "传送倒计时  " + Mathf.CeilToInt(Mathf.Max(0f, remaining)), countdownStyle);
     }
 }

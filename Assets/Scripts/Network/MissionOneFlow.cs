@@ -1,8 +1,10 @@
 using System.Collections;
+using TMPro;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 /// <summary>
 /// 任务一正式流程（服务器权威）：
@@ -75,6 +77,23 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [Header("HUD")]
     [SerializeField] private bool showHud = true;
     [SerializeField] private bool showDebugStage;
+    [SerializeField] private SceneCountdownView escapeCountdownView;
+    [SerializeField] private GameObject hintPanel;
+    [SerializeField] private TMP_Text hintText;
+    [SerializeField] private GameObject actionPromptPanel;
+    [SerializeField] private GameObject actionProgressRoot;
+    [SerializeField] private Image actionProgressFill;
+    [SerializeField] private GameObject endingCinematicRoot;
+    [SerializeField] private CanvasGroup endingCinematicGroup;
+    [SerializeField] private TMP_Text debugStageText;
+
+    [Header("右上角提示文案 · A 区")]
+    [SerializeField, Tooltip("A 区出生后、进入波次触发区前")]
+    private string aHintAdvance = "向东方（右边）前往B区询问幸存者";
+    [SerializeField, Tooltip("A 区波次进行中（包含三波之间的间隔）")]
+    private string aHintAmbush = "遭遇战！";
+    [SerializeField, Tooltip("A 区三波清完后、前往 B 区途中")]
+    private string aHintContinue = "继续前进";
 
     private readonly NetworkVariable<int> stage = new NetworkVariable<int>(
         (int)MissionStage.EnteringA,
@@ -93,13 +112,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
     private bool bombRequestPending;
     private float bombRequestPendingUntil;
     private MissionSaveData pendingResumeSave;
-
-    private GUIStyle hintStyle;
-    private GUIStyle promptStyle;
-    private GUIStyle countdownStyle;
-    private GUIStyle endingTitleStyle;
-    private GUIStyle endingBodyStyle;
-    private GUIStyle debugStyle;
 
     public MissionStage CurrentStage => (MissionStage)stage.Value;
     public float StageTimer => stageTimer.Value;
@@ -121,6 +133,7 @@ public sealed class MissionOneFlow : NetworkBehaviour
         {
             stage.Value = (int)MissionStage.EnteringA;
             stageTimer.Value = 0f;
+            BeginQuestRunOnAuthority();
             ValidateReferencesOnce();
             pendingResumeSave = MissionSaveSystem.BeginMissionSession(this);
             if (pendingResumeSave != null)
@@ -140,6 +153,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
         stage.OnValueChanged -= HandleStageChanged;
         NetworkPlayer local = FindLocalPlayer();
         if (local != null) local.SetMissionFlowInputLock(false);
+        if (escapeCountdownView != null) escapeCountdownView.Hide();
+        UpdateLocalHudView(true);
         base.OnNetworkDespawn();
     }
 
@@ -162,6 +177,18 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
         if (IsServer) UpdateServerFlow();
         UpdateLocalInteraction();
+        UpdateLocalCountdownView();
+        UpdateLocalHudView();
+    }
+
+    private void UpdateLocalCountdownView()
+    {
+        if (escapeCountdownView == null) return;
+
+        if (IsSpawned && showHud && CurrentStage == MissionStage.EscapeCountdown)
+            escapeCountdownView.Show(StageTimer);
+        else
+            escapeCountdownView.Hide();
     }
 
     private void UpdateServerFlow()
@@ -318,8 +345,41 @@ public sealed class MissionOneFlow : NetworkBehaviour
         if (!IsServer) return;
         stage.Value = (int)next;
         stageTimer.Value = Mathf.Max(0f, timer);
+        SyncQuestObjectivesForStage(next);
         if (allowAutoSave && MissionSaveSystem.IsAutoSaveStage(next))
             MissionSaveSystem.TrySaveCheckpoint(this);
+    }
+
+    /// <summary>进入任务场景后，把大厅里“已接受”的任务推进到“进行中”。</summary>
+    private void BeginQuestRunOnAuthority()
+    {
+        QuestSession session = QuestSession.Instance;
+        if (session == null || !session.IsAuthority) return;
+
+        QuestPhase phase = session.State.Phase;
+        if (phase == QuestPhase.Accepted)
+            session.ServerBeginRun();
+        else if (phase == QuestPhase.NotAccepted)
+            Debug.LogWarning("[MissionOneFlow] 进入任务场景时任务尚未接受，目标进度不会写入任务会话。", this);
+    }
+
+    /// <summary>阶段到达时同步任务目标：A清场 → B拦截 → C炸洞 → 成功撤离。</summary>
+    private void SyncQuestObjectivesForStage(MissionStage reached)
+    {
+        QuestSession session = QuestSession.Instance;
+        if (session == null || !session.IsAuthority) return;
+
+        if (reached >= MissionStage.TravelToB)
+            session.ServerMarkObjective(QuestObjective.ClearCampA);
+        if (reached >= MissionStage.EnteringC)
+            session.ServerMarkObjective(QuestObjective.InterceptB);
+        if (reached >= MissionStage.EscapeRun)
+            session.ServerMarkObjective(QuestObjective.DestroyCaveC);
+        if (reached == MissionStage.Completed)
+        {
+            session.ServerMarkObjective(QuestObjective.Extract);
+            session.ServerComplete();
+        }
     }
 
     /// <summary>
@@ -675,35 +735,57 @@ public sealed class MissionOneFlow : NetworkBehaviour
     }
 
     // ═════════════════════════════ HUD ═════════════════════════════
-    private void OnGUI()
+    private void UpdateLocalHudView(bool forceHidden = false)
     {
-        if (!showHud || !IsSpawned) return;
-        EnsureStyles();
-
+        bool visible = !forceHidden && IsSpawned && showHud;
         MissionStage current = CurrentStage;
-        if (current == MissionStage.EndingCinematic)
+        bool ending = visible && current == MissionStage.EndingCinematic;
+
+        if (hintPanel != null)
         {
-            DrawEndingCinematic();
-            return;
+            bool showHint = visible && !ending;
+            if (hintPanel.activeSelf != showHint) hintPanel.SetActive(showHint);
+            if (showHint && hintText != null)
+            {
+                string hint = GetHintText(current);
+                if (hintText.text != hint) hintText.text = hint;
+            }
         }
 
-        string hint = GetHintText(current);
-        if (!string.IsNullOrEmpty(hint))
+        if (debugStageText != null)
         {
-            float width = Mathf.Min(Screen.width - 40f, 980f);
-            Rect panel = new Rect((Screen.width - width) * 0.5f, 18f, width, 46f);
-            DrawPanel(panel, new Color(0.03f, 0.04f, 0.07f, 0.72f));
-            GUI.Label(panel, hint, hintStyle);
+            bool showDebug = visible && showDebugStage;
+            if (debugStageText.gameObject.activeSelf != showDebug)
+                debugStageText.gameObject.SetActive(showDebug);
+            if (showDebug)
+                debugStageText.text = "MissionOneFlow: " + current + "  timer=" + stageTimer.Value.ToString("0.00");
         }
 
-        DrawInteractionPrompt(current);
-        if (current == MissionStage.EscapeCountdown)
-            DrawCountdown();
-
-        if (showDebugStage)
+        // 动作提示文字已删除；这里只负责 C 区安放炸弹时的长按进度条。
+        float bombProgress = 0f;
+        if (visible && !ending && current == MissionStage.CaveApproach &&
+            IsLocalNear(cCavePoint, cCaveUseRange))
         {
-            GUI.Label(new Rect(16f, 78f, 700f, 28f),
-                "MissionOneFlow: " + current + "  timer=" + stageTimer.Value.ToString("0.00"), debugStyle);
+            bombProgress = Mathf.Clamp01(localBombHoldSeconds / Mathf.Max(0.1f, bombHoldSeconds));
+        }
+
+        bool showBombProgress = bombProgress > 0f;
+        if (actionPromptPanel != null && actionPromptPanel.activeSelf != showBombProgress)
+            actionPromptPanel.SetActive(showBombProgress);
+        if (actionProgressRoot != null && actionProgressRoot.activeSelf != showBombProgress)
+            actionProgressRoot.SetActive(showBombProgress);
+        if (actionProgressFill != null && showBombProgress)
+            actionProgressFill.fillAmount = bombProgress;
+
+        if (endingCinematicRoot != null)
+        {
+            if (endingCinematicRoot.activeSelf != ending)
+                endingCinematicRoot.SetActive(ending);
+            if (ending && endingCinematicGroup != null)
+            {
+                float elapsed = Mathf.Max(0f, endingCinematicSeconds - StageTimer);
+                endingCinematicGroup.alpha = Mathf.Clamp01(elapsed / 0.55f);
+            }
         }
     }
 
@@ -712,9 +794,13 @@ public sealed class MissionOneFlow : NetworkBehaviour
         switch (current)
         {
             case MissionStage.EnteringA:
-                return "A 区 · 清空三波敌人，打开右侧闸门";
+                if (aWaveDirector != null && aWaveDirector.IsSequenceActive)
+                    return aHintAmbush;
+                if (aWaveDirector != null && aWaveDirector.IsCleared)
+                    return aHintContinue;
+                return aHintAdvance;
             case MissionStage.TravelToB:
-                return "A 区已清空 —— 前往右侧出口进入 B 区";
+                return aHintContinue;
             case MissionStage.EnteringB:
                 return "B 区 · 与队友一起走到安全营地";
             case MissionStage.BHub:
@@ -745,128 +831,5 @@ public sealed class MissionOneFlow : NetworkBehaviour
     private static int Remaining(NetworkWaveDirector director)
     {
         return director != null ? director.RemainingEnemyCount : 0;
-    }
-
-    private void DrawInteractionPrompt(MissionStage current)
-    {
-        if (current == MissionStage.BHub && IsLocalNear(bNpcPoint, bNpcUseRange))
-        {
-            DrawPromptPanel("按 F 与引导者对话 → 前往 C 区", 0f);
-        }
-        else if (current == MissionStage.CaveApproach && IsLocalNear(cCavePoint, cCaveUseRange))
-        {
-            float progress = Mathf.Clamp01(localBombHoldSeconds / Mathf.Max(0.1f, bombHoldSeconds));
-            DrawPromptPanel("长按 F 安放炸弹  " + Mathf.RoundToInt(progress * 100f) + "%", progress);
-        }
-    }
-
-    private void DrawPromptPanel(string text, float progress)
-    {
-        const float width = 560f;
-        const float height = 68f;
-        Rect panel = new Rect((Screen.width - width) * 0.5f, Screen.height - 106f, width, height);
-        DrawPanel(panel, new Color(0.03f, 0.04f, 0.07f, 0.8f));
-        Rect label = new Rect(panel.x + 12f, panel.y + 6f, width - 24f, 38f);
-        GUI.Label(label, text, promptStyle);
-
-        if (progress > 0f)
-        {
-            Rect outline = new Rect(panel.x + 28f, panel.y + 48f, width - 56f, 12f);
-            DrawPanel(outline, new Color(0f, 0f, 0f, 0.72f));
-            Rect fill = new Rect(outline.x + 2f, outline.y + 2f, (outline.width - 4f) * progress, outline.height - 4f);
-            DrawPanel(fill, new Color(0.98f, 0.76f, 0.24f, 0.95f));
-        }
-    }
-
-    private void DrawCountdown()
-    {
-        int seconds = Mathf.CeilToInt(Mathf.Max(0f, StageTimer));
-        string text = seconds > 0 ? seconds.ToString() : "GO";
-        Rect area = new Rect(0f, Screen.height * 0.28f, Screen.width, 140f);
-        DrawPanel(new Rect(Screen.width * 0.5f - 110f, area.y + 8f, 220f, 112f), new Color(0.03f, 0.04f, 0.07f, 0.74f));
-        GUI.Label(area, text, countdownStyle);
-    }
-
-    private void DrawEndingCinematic()
-    {
-        float elapsed = Mathf.Max(0f, endingCinematicSeconds - StageTimer);
-        float fade = Mathf.Clamp01(elapsed / 0.55f);
-        DrawPanel(new Rect(0f, 0f, Screen.width, Screen.height), new Color(0.015f, 0.015f, 0.025f, fade));
-
-        float textAlpha = Mathf.Clamp01((elapsed - 0.4f) / 0.6f);
-        if (textAlpha <= 0.01f) return;
-
-        Color oldColor = GUI.color;
-        GUI.color = new Color(1f, 1f, 1f, textAlpha);
-
-        float center = Screen.height * 0.38f;
-        GUI.Label(new Rect(0f, center, Screen.width, 90f), "任 务 完 成", endingTitleStyle);
-        GUI.Label(new Rect(0f, center + 96f, Screen.width, 160f),
-            "炸弹安放成功，全员安全撤离！\n\n引导者迎面赶来，这次远征画上了圆满的句号。\n\n—— 感谢游玩 ——",
-            endingBodyStyle);
-
-        GUI.color = oldColor;
-    }
-
-    private void EnsureStyles()
-    {
-        if (hintStyle != null) return;
-
-        hintStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontSize = 20,
-            fontStyle = FontStyle.Bold,
-            wordWrap = true,
-        };
-        hintStyle.normal.textColor = new Color(0.96f, 0.95f, 0.88f, 1f);
-
-        promptStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontSize = 22,
-            fontStyle = FontStyle.Bold,
-            wordWrap = true,
-        };
-        promptStyle.normal.textColor = new Color(1f, 0.9f, 0.55f, 1f);
-
-        countdownStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontSize = 76,
-            fontStyle = FontStyle.Bold,
-        };
-        countdownStyle.normal.textColor = new Color(1f, 0.82f, 0.35f, 1f);
-
-        endingTitleStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontSize = 56,
-            fontStyle = FontStyle.Bold,
-        };
-        endingTitleStyle.normal.textColor = new Color(1f, 0.82f, 0.38f, 1f);
-
-        endingBodyStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.UpperCenter,
-            fontSize = 24,
-            wordWrap = true,
-        };
-        endingBodyStyle.normal.textColor = Color.white;
-
-        debugStyle = new GUIStyle(GUI.skin.label)
-        {
-            fontSize = 17,
-            fontStyle = FontStyle.Bold,
-        };
-        debugStyle.normal.textColor = Color.white;
-    }
-
-    private static void DrawPanel(Rect rect, Color color)
-    {
-        Color oldColor = GUI.color;
-        GUI.color = color;
-        GUI.DrawTexture(rect, Texture2D.whiteTexture);
-        GUI.color = oldColor;
     }
 }

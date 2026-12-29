@@ -81,9 +81,16 @@ public sealed class SupplyHud : MonoBehaviour
         if (coinUi != null && coinUi.Coins != local.PersonalCoins)
             coinUi.SetCoins(local.PersonalCoins);
 
+        // 大地图开着时由 MissionMapUI 独占输入：不让 ESC 同帧再把旧三标签菜单打开。
+        if (MissionMapUI.IsOpen)
+        {
+            CloseShop(false);
+            return;
+        }
+
         bool legacyMenuOpen = SessionMenuController.Instance != null && SessionMenuController.Instance.IsOpen;
-        if (local.IsDowned || RuntimeSettingsOverlay.IsOpen ||
-            RuntimeSettingsOverlay.WasClosedThisFrame || legacyMenuOpen)
+        if (local.IsDowned || LobbyInvitePanel.IsAnyOpen || LobbyInvitePanel.WasClosedThisFrame ||
+            SettingsPanelController.IsAnyOpen || SettingsPanelController.WasClosedThisFrame || legacyMenuOpen)
         {
             CloseShop(false);
             return;
@@ -93,6 +100,13 @@ public sealed class SupplyHud : MonoBehaviour
         bool escapePressed = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
         bool startPressed = Gamepad.current != null && Gamepad.current.startButton.wasPressedThisFrame;
         bool bagPressed = GameInput.ShopBag.WasPressedThisFrame();
+        // 大地图在本帧被 ESC 关闭时，屏蔽这次取消键，避免顺手打开商店菜单。
+        if (MissionMapUI.WasClosedThisFrame)
+        {
+            escapePressed = false;
+            startPressed = false;
+            bagPressed = false;
+        }
         if (bagPressed || escapePressed || startPressed)
         {
             if (isOpen) CloseShop(true);
@@ -132,6 +146,7 @@ public sealed class SupplyHud : MonoBehaviour
         bool supportedScene = inMission || sceneName == "LobbyRoom";
         if (local == null || !local.IsOwner || !supportedScene)
             return;
+        if (MissionMapUI.IsOpen) return;
         if (!isOpen && !inMission) return;
 
         float scale = Mathf.Clamp(Screen.height / 1080f, 0.65f, 1.6f);
@@ -182,9 +197,9 @@ public sealed class SupplyHud : MonoBehaviour
 
     private static Texture2D LoadMenuBackdrop(int tab)
     {
-        if (tab == TabMap) return UiAssetSkin.LoadTexture("UI/map_ui_bg");
-        if (tab == TabSettings) return UiAssetSkin.LoadTexture("UI/ingame_settings_bg");
-        return UiAssetSkin.LoadTexture("UI/shop_backpack_bg");
+        if (tab == TabMap) return UiAssetSkin.LoadTexture("UI/Backgrounds/map_ui_bg");
+        if (tab == TabSettings) return UiAssetSkin.LoadTexture("UI/Backgrounds/ingame_settings_bg");
+        return UiAssetSkin.LoadTexture("UI/Backgrounds/shop_backpack_bg");
     }
 
     private void DrawMenuTabs(float width)
@@ -384,7 +399,7 @@ public sealed class SupplyHud : MonoBehaviour
     private void DrawShop(float width, float height)
     {
         // 第一版先铺整屏底图；文字和按钮保留原位叠加，等美术确认后再按底图布局重排。
-        GUIStyle areaStyle = UiAssetSkin.LoadTexture("UI/shop_backpack_bg") != null
+        GUIStyle areaStyle = UiAssetSkin.LoadTexture("UI/Backgrounds/shop_backpack_bg") != null
             ? GUIStyle.none : boxStyle;
         GUILayout.BeginArea(new Rect(width * 0.5f - 330f, height * 0.5f - 280f, 660f, 560f), areaStyle);
         GUILayout.Label("商店 / 背包", titleStyle);
@@ -630,7 +645,7 @@ public sealed class SupplyHud : MonoBehaviour
             wordWrap = false
         };
 
-        Texture2D tabTexture = UiAssetSkin.LoadTexture("UI/hud_tab_bg");
+        Texture2D tabTexture = UiAssetSkin.LoadTexture("UI/Frames/hud_tab_bg");
         if (tabTexture != null)
         {
             tabStyle.normal.background = tabTexture;

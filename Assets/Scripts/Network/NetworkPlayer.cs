@@ -90,7 +90,7 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         ApplyFacing(facingLeft.Value);
         InitializeCombatProgression();
         InitializeSupplies();
-        InitializeSkills();
+        InitializeProfileStats();
 
         if (local)
         {
@@ -120,7 +120,7 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         facingLeft.OnValueChanged -= HandleFacingChanged;
         DisposeSupplies();
         DisposeCombatProgression();
-        DisposeSkills();
+        DisposeProfileStats();
         base.OnNetworkDespawn();
     }
 
@@ -368,7 +368,7 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         if (IsServer)
         {
             TickSuppliesServer(Time.deltaTime);
-            TickSkillsServer(Time.deltaTime);
+            TickProfileRegenServer(Time.deltaTime);
         }
 
         TickReviveInputOwner();

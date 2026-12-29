@@ -180,9 +180,7 @@ public class PlayerController : MonoBehaviour
              "立刻恢复的话，两个还叠着的碰撞体会被解算器强行分离，人会被弹飞一段")]
     [Min(0f)] public float overlapRestoreDelay = 0.1f;
 
-    // ───────────────────────────── ⑧ 技能按键 ─────────────────────────────
-    [Header("⑧ 技能按键")]
-    public bool enableSkills = true;
+    // ───────────────────────────── ⑧ 攻击 / 调试按键 ─────────────────────────────
 
     // ───────────────────────────── 运行时 ─────────────────────────────
     private Rigidbody2D rb;
@@ -374,35 +372,32 @@ public class PlayerController : MonoBehaviour
         if (enableDash && dashAction.WasPressedThisFrame()) TryDash();
         if (dashing && dashAfterimage) TickGhost();
 
-        if (enableSkills)
+        // 商店/背包开着时，鼠标左键是用来点购买按钮的，不能顺手砍一刀或开狙击。
+        // 移动、跳跃、冲刺仍然照常，所以这里不能直接 return 或设置 InputLocked。
+        if (SupplyHud.IsShopOpen)
+            attackBufferedUntil = 0f;
+
+        if (!SupplyHud.IsShopOpen && attackAction.WasPressedThisFrame())
         {
-            // 商店/背包开着时，鼠标左键是用来点购买按钮的，不能顺手砍一刀或开狙击。
-            // 移动、跳跃、冲刺仍然照常，所以这里不能直接 return 或设置 InputLocked。
-            if (SupplyHud.IsShopOpen || SkillWheelHud.IsOpen)
-                attackBufferedUntil = 0f;
-
-            if (!SupplyHud.IsShopOpen && !SkillWheelHud.IsOpen && attackAction.WasPressedThisFrame())
+            NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
+            if (weaponOwner == null || !weaponOwner.IsSniperModeActive)
             {
-                NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
-                if (weaponOwner == null || !weaponOwner.IsSniperModeActive)
-                {
-                    // 冲刺中按攻击不能立刻出刀，但记到冲刺结束再尝试；
-                    // 攻击后摇快结束时提前按也一样，避免最后几帧的输入被吞掉。
-                    // 狙击模式由 NetworkPlayer 读左键开火，这里不能把左键缓存成近战。
-                    attackBufferedUntil = Mathf.Max(Time.time + attackInputBuffer, dashing ? dashEndTime : 0f);
-                    if (TryAttack()) attackBufferedUntil = 0f;
-                }
+                // 冲刺中按攻击不能立刻出刀，但记到冲刺结束再尝试；
+                // 攻击后摇快结束时提前按也一样，避免最后几帧的输入被吞掉。
+                // 狙击模式由 NetworkPlayer 读左键开火，这里不能把左键缓存成近战。
+                attackBufferedUntil = Mathf.Max(Time.time + attackInputBuffer, dashing ? dashEndTime : 0f);
+                if (TryAttack()) attackBufferedUntil = 0f;
             }
-
-            if (attackBufferedUntil > 0f)
-            {
-                if (Time.time > attackBufferedUntil) attackBufferedUntil = 0f;
-                else if (!SupplyHud.IsShopOpen && !SkillWheelHud.IsOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
-            }
-
-            if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; Trigger(hHit); }
-            if (deadAction.WasPressedThisFrame()) Die();
         }
+
+        if (attackBufferedUntil > 0f)
+        {
+            if (Time.time > attackBufferedUntil) attackBufferedUntil = 0f;
+            else if (!SupplyHud.IsShopOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
+        }
+
+        if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; Trigger(hHit); }
+        if (deadAction.WasPressedThisFrame()) Die();
 
         SyncAnimator();
     }
@@ -1027,7 +1022,7 @@ public class PlayerController : MonoBehaviour
     /// <summary>尝试攻击，返回是否真的打出去。攻击中或冷却中直接忽略。</summary>
     public bool TryAttack()
     {
-        if (!enableSkills || dead || dashing || !HasAnimator) return false;
+        if (dead || dashing || !HasAnimator) return false;
         NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
         if (weaponOwner != null && weaponOwner.IsSniperModeActive) return false;
         if (Time.time < attackReadyAt) return false;

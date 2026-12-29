@@ -33,7 +33,7 @@ public sealed class MissionSaveData
 /// 任务一的单人检查点存档：只给“Host + 单人”使用，存在 persistentDataPath 的本地 JSON。
 /// 自动写档只发生在波次任务触发前后（含开场初始档），不在波次/倒计时/演出中途写；
 /// 不提供游戏内手动存档，读档入口只在主菜单的“存档”面板。成功/失败清档；中途退出保留最近一个检查点。
-/// 与 PlayerProfile 的永久金币/技能数据完全分开，存档不会重复发奖励。
+/// 与 PlayerProfile 的永久金币/成长数据完全分开，存档不会重复发奖励。
 /// </summary>
 public static class MissionSaveSystem
 {

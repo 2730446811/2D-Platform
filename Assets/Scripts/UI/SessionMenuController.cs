@@ -20,10 +20,10 @@ public sealed class SessionMenuController : MonoBehaviour
     [SerializeField] private TextMeshProUGUI titleText;
     [SerializeField] private TextMeshProUGUI modeText;
     [SerializeField] private Button resumeButton;
+    [SerializeField] private Button settingsButton;
     [SerializeField] private Button mainMenuButton;
     [SerializeField] private Button quitButton;
 
-    private Button settingsButton;
     private bool isOpen;
     private bool returning;
     private bool ownsTimeScale;
@@ -55,9 +55,9 @@ public sealed class SessionMenuController : MonoBehaviour
         }
 
         if (resumeButton != null) resumeButton.onClick.AddListener(CloseMenu);
+        if (settingsButton != null) settingsButton.onClick.AddListener(OpenSettingsFromSessionMenu);
         if (mainMenuButton != null) mainMenuButton.onClick.AddListener(ReturnToMainMenuFromButton);
         if (quitButton != null) quitButton.onClick.AddListener(QuitGame);
-        EnsureSettingsButton();
 
         SceneManager.sceneLoaded += HandleSceneLoaded;
         if (panel != null) panel.SetActive(false);
@@ -108,71 +108,20 @@ public sealed class SessionMenuController : MonoBehaviour
             modeText.text = online ? "联机进行中：世界不会暂停" : "按 ESC 或点下方按钮继续";
     }
 
-    /// <summary>
-    /// 暂停菜单原本只有“继续/返回主菜单/退出”。运行时复制“继续”按钮补一个“设置”，
-    /// 避免改四个场景里的 SessionMenu 预制体；设置界面本身由常驻 RuntimeSettingsOverlay 提供。
-    /// </summary>
-    private void EnsureSettingsButton()
+    /// <summary>打开当前场景里真实摆好的设置面板（SettingHost / SettingsPanelController）。</summary>
+    public void OpenSettingsFromSessionMenu()
     {
-        if (settingsButton != null || resumeButton == null || resumeButton.transform.parent == null)
-            return;
-
-        Transform parent = resumeButton.transform.parent;
-        Transform existing = parent.Find("SettingsMenuButton");
-        if (existing != null)
+        SettingsPanelController controller =
+            FindAnyObjectByType<SettingsPanelController>(FindObjectsInactive.Include);
+        if (controller == null)
         {
-            settingsButton = existing.GetComponent<Button>();
+            Debug.LogWarning("[SessionMenu] 当前场景没有真实的设置面板（SettingsPanelController）。");
             return;
         }
 
-        GameObject clone = Instantiate(resumeButton.gameObject, parent, false);
-        clone.name = "SettingsMenuButton";
-        settingsButton = clone.GetComponent<Button>();
-        if (settingsButton != null)
-        {
-            settingsButton.onClick = new Button.ButtonClickedEvent();
-            settingsButton.onClick.AddListener(OpenSettingsFromSessionMenu);
-        }
-
-        TMP_Text label = clone.GetComponentInChildren<TMP_Text>(true);
-        if (label != null) label.text = "设置";
-        else
-        {
-            Text legacyLabel = clone.GetComponentInChildren<Text>(true);
-            if (legacyLabel != null) legacyLabel.text = "设置";
-        }
-
-        // 四个按钮均匀排在标题下方，底部页脚仍留在 560 高的窗口内。
-        SetAnchoredY(resumeButton.transform, -150f);
-        SetAnchoredY(clone.transform, -238f);
-        if (mainMenuButton != null) SetAnchoredY(mainMenuButton.transform, -326f);
-        if (quitButton != null) SetAnchoredY(quitButton.transform, -414f);
-    }
-
-    private static void SetAnchoredY(Transform target, float y)
-    {
-        RectTransform rect = target as RectTransform;
-        if (rect != null)
-            rect.anchoredPosition = new Vector2(rect.anchoredPosition.x, y);
-    }
-
-    private void OpenSettingsFromSessionMenu()
-    {
-        // 设置打开期间先收起暂停菜单；关闭设置后恢复同一张菜单，仍保持原来的暂停状态。
+        // 设置打开期间先收起暂停菜单；关闭设置后恢复同一张菜单。
         if (panel != null) panel.SetActive(false);
-
-        if (RuntimeSettingsOverlay.Instance == null ||
-            !RuntimeSettingsOverlay.Instance.Open(RestorePanelAfterSettings))
-        {
-            if (panel != null) panel.SetActive(true);
-            Debug.LogWarning("[SessionMenu] 常驻设置面板尚未准备好，无法打开设置。");
-        }
-    }
-
-    private void RestorePanelAfterSettings()
-    {
-        if (isOpen && panel != null)
-            panel.SetActive(true);
+        controller.Open();
     }
 
     private void CloseMenu()

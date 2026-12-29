@@ -18,6 +18,9 @@ public sealed class LobbyDropPodGate : MonoBehaviour
     [Header("出发读秒")]
     [SerializeField, Min(0.1f)] private float countdownSeconds = 3f;
 
+    [Header("倒计时界面（拖场景里的真实 UI 面板）")]
+    [SerializeField] private SceneCountdownView countdownView;
+
     private bool loading;
     private bool countingDown;
     private readonly HashSet<PlayerController> playersInZone = new HashSet<PlayerController>();
@@ -80,6 +83,15 @@ public sealed class LobbyDropPodGate : MonoBehaviour
     private void Update()
     {
         if (loading) return;
+
+        // 必须先在大厅任务台接受任务，才允许读秒出发；避免没接任务进去后没有任何流程。
+        QuestSession questSession = QuestSession.Instance;
+        if (questSession == null || !questSession.State.CanDepart)
+        {
+            if (countingDown)
+                CancelCountdown("尚未接受任务");
+            return;
+        }
 
         PlayerController[] allPlayers = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
         int aliveTotal = 0;
@@ -158,6 +170,16 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         SceneManager.LoadScene(missionSceneName);
     }
 
+    private void LateUpdate()
+    {
+        if (countdownView == null) return;
+
+        if (IsCountingDown)
+            countdownView.Show(CountdownRemaining);
+        else
+            countdownView.Hide();
+    }
+
     private void CancelCountdown(string reason)
     {
         if (!countingDown) return;
@@ -174,6 +196,7 @@ public sealed class LobbyDropPodGate : MonoBehaviour
             countdownRemaining = 0f;
         }
         playersInZone.Clear();
+        if (countdownView != null) countdownView.Hide();
     }
 
     private void OnValidate()

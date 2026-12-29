@@ -21,7 +21,7 @@ public static class AchievementIds
     {
         switch (id)
         {
-            case FirstBlood: return "初战告捷";
+            case FirstBlood: return "第一滴血";
             case TeamPlayer: return "并肩作战";
             case FourPlayerSquad: return "四人同行";
             case MissionComplete: return "凯旋而归";
@@ -33,10 +33,10 @@ public static class AchievementIds
     {
         switch (id)
         {
-            case FirstBlood: return "击败一只敌人。";
-            case TeamPlayer: return "与至少一名队友一起完成任务。";
-            case FourPlayerSquad: return "四人满员一起完成任务。";
-            case MissionComplete: return "完成一次任务。";
+            case FirstBlood: return "击杀第一个敌人";
+            case TeamPlayer: return "与至少一名队友一起完成任务";
+            case FourPlayerSquad: return "四人满员一起完成任务";
+            case MissionComplete: return "完成一次任务";
             default: return string.Empty;
         }
     }

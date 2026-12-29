@@ -10,8 +10,14 @@ using UnityEngine.SceneManagement;
 public class MainMenuController : MonoBehaviour
 {
     [SerializeField] private string lobbySceneName = "LobbyRoom";
-    private const string MissionSceneName = "Mission";
+    [SerializeField] private string missionSceneName = "Mission";
     private bool continueInProgress;
+
+    private void Awake()
+    {
+        // 回到主菜单时清掉旧的读取意图；磁盘上的检查点不动，“存档”面板里的 Load 仍可再次读取。
+        MissionSaveSystem.CancelContinueRequest();
+    }
 
     public void OpenLobby()
     {
@@ -89,7 +95,7 @@ public class MainMenuController : MonoBehaviour
         }
 
         SceneEventProgressStatus status =
-            manager.SceneManager.LoadScene(MissionSceneName, LoadSceneMode.Single);
+            manager.SceneManager.LoadScene(missionSceneName, LoadSceneMode.Single);
         if (status != SceneEventProgressStatus.Started)
         {
             Debug.LogError("[MainMenuController] 读取存档失败：无法载入 Mission（" + status + "），改从大厅手动进入。", this);

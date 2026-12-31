@@ -35,7 +35,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
 
     // ───────────────────────────── ③ 调试 ─────────────────────────────
     [Header("③ 调试 Debug")]
-    [Tooltip("勾上后按 F9 自伤 1 点，方便单独测受击和无敌帧（H 已让给血瓶）")]
+    [Tooltip("勾上后按 F9 自伤 1 点，方便单独测受击和无敌帧（E 已让给血瓶）")]
     public bool debugKeyHurt = true;
 
     // ═════════════════════════════ 运行时 ═════════════════════════════
@@ -48,6 +48,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     private int hp;
     private float invincibleUntil;
     private int bonusMaxHealth;
+    private bool visualHiddenByIntro;
 
     private static readonly int HashHit = Animator.StringToHash("Hit");
 
@@ -64,6 +65,21 @@ public class PlayerHealth : MonoBehaviour, IDamageable
 
     /// <summary>这份 PlayerHealth 是否代表本机真正操控的玩家（单机也算）。</summary>
     private bool IsLocalOwner => networkPlayer == null || !networkPlayer.IsSpawned || networkPlayer.IsOwner;
+
+    /// <summary>
+    /// 开场演出期间由 MissionIntroController 调用：临时隐藏真实玩家的精灵。
+    /// 不这样做的话，本脚本的 LateUpdate 会在受击闪烁/复活兜底里把 SpriteRenderer 重新打开，
+    /// 导致真实玩家和演出替身同时出现在画面里。这里只影响显示，不改血量、碰撞、输入或网络状态。
+    /// </summary>
+    public void SetVisualHiddenByIntro(bool hidden)
+    {
+        visualHiddenByIntro = hidden;
+        if (sr == null) return;
+        if (hidden)
+            sr.enabled = false;
+        else if (!IsDead && Time.time >= invincibleUntil)
+            sr.enabled = true;
+    }
 
     // ═════════════════════════════ 生命周期 ═════════════════════════════
     private void Awake()
@@ -89,6 +105,13 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     private void LateUpdate()
     {
         if (sr == null) return;
+
+        // 开场演出期间由 MissionIntroController 托管可见性，不让后面的受击闪烁/复活兜底把它重新打开。
+        if (visualHiddenByIntro)
+        {
+            if (sr.enabled) sr.enabled = false;
+            return;
+        }
 
         if (IsDead)
         {
@@ -245,7 +268,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     internal void ClientReceiveSupplyHeal(int newHp)
     {
         hp = Mathf.Clamp(newHp, 1, MaxHp);
-        if (IsLocalOwner && sr != null) sr.enabled = true;
+        if (IsLocalOwner && sr != null && !visualHiddenByIntro) sr.enabled = true;
     }
 
     /// <summary>服务器把被救起的队友恢复到指定比例的生命，并给一小段无敌。</summary>
@@ -268,7 +291,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
 
     private void ReviveOwnerView()
     {
-        if (sr != null) sr.enabled = true;
+        if (sr != null && !visualHiddenByIntro) sr.enabled = true;
         if (pc != null) pc.Revive();
     }
 
@@ -285,7 +308,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         hp = Mathf.Max(1, MaxHp);
         invincibleUntil = Time.time + invincibleTime;
 
-        if (sr != null) sr.enabled = true;
+        if (sr != null && !visualHiddenByIntro) sr.enabled = true;
         if (pc != null) pc.Revive();
     }
 
@@ -313,5 +336,36 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     internal void GrantTemporaryInvincibility(float seconds)
     {
         invincibleUntil = Mathf.Max(invincibleUntil, Time.time + Mathf.Max(0f, seconds));
+    }
+
+    /// <summary>
+    /// 服务器“复活甲”触发：直接写入恢复后的生命并给一段无敌，不经过 Die()。
+    /// 只有在服务器本地 Owner（房主自己）时才播受击表现；客机 Owner 由 ReviveArmorProcRpc 接管。
+    /// </summary>
+    internal void ServerSetHealthForUpgrade(int newHp, float invincibleSeconds, bool playFeedback)
+    {
+        hp = Mathf.Clamp(newHp, 1, MaxHp);
+        invincibleUntil = Time.time + Mathf.Max(0f, invincibleSeconds);
+
+        if (!IsLocalOwner) return;
+        if (sr != null && !visualHiddenByIntro) sr.enabled = true;
+        if (playFeedback) PlayDamageFeedback(false);
+    }
+
+    /// <summary>客户端收到服务器“复活甲已触发”：镜像生命/无敌，只有本地 Owner 播表现。</summary>
+    internal void ClientReceiveUpgradeFatalSave(int newHp, float invincibleSeconds)
+    {
+        hp = Mathf.Clamp(newHp, 1, MaxHp);
+        invincibleUntil = Time.time + Mathf.Max(0f, invincibleSeconds);
+
+        if (!IsLocalOwner) return;
+        if (sr != null && !visualHiddenByIntro) sr.enabled = true;
+        PlayDamageFeedback(false);
+    }
+
+    /// <summary>华尔兹闪避反馈：不改血量，只由 Owner 播一个轻量音效提示。</summary>
+    internal void PlayWaltzDodgeFeedback()
+    {
+        GameAudio.PlaySfx(SfxId.PlayerDash, 0.5f, 1.2f);
     }
 }

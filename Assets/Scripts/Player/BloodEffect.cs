@@ -2,25 +2,19 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// 受击血效：一堆像素方块血点从命中点喷出，受重力下坠、带阻力、逐渐缩小消失，外加一下白闪。
+/// 受击血效：从命中点喷出一堆像素方块血点，受重力下坠、带阻力、逐渐缩小消失，外加一下白闪。
 ///
-/// 为什么不用 ParticleSystem：
-///   默认粒子材质是软边圆形 + 加法混合（Additive），在像素风格里会糊成一团白雾，
-///   而且要调好必须进 Inspector 改一堆曲线。这里全部用代码算，参数少、可控、不会"看起来像烟"。
-///
-/// 用法 A（零配置，推荐先试）：
-///   BloodEffect.Spawn(命中点, 喷射方向);
-///
-/// 用法 B（每个怪物一套参数）：
-///   新建空物体 → 挂本组件 → 调好参数 → 拖进 Project 做成 Prefab
-///   → 拖给 Enemy 组件的 Blood Effect Prefab 字段。之后这只怪就用自己的那套。
+/// 所有血滴、白闪、贴图、材质都预先摆在 Assets/Prefabs/Effects/BloodEffect.prefab 里；
+/// 脚本只负责复用这些子 SpriteRenderer、设置位置/速度/颜色/尺寸和计时，
+/// 不在运行时 new GameObject、创建 SpriteRenderer 或生成贴图。
+/// Enemy / Spike 通过各自的 bloodEffectPrefab 字段引用这个预制体，按命中点实例化。
 /// </summary>
 [DisallowMultipleComponent]
 public class BloodEffect : MonoBehaviour
 {
     // ───────────────────────────── ① 粒子 ─────────────────────────────
     [Header("① 粒子 Droplets")]
-    [Tooltip("喷几个血点。8~14 最舒服，超过 20 会糊成一片看不清")]
+    [Tooltip("喷几个血点。8~14 最舒服；超过预制体里预摆的血滴数量时会被截到池子上限")]
     [Range(0, 40)] public int dropCount = 10;
 
     [Tooltip("单个血点的尺寸（世界单位）。像素游戏 0.08~0.15 比较合适")]
@@ -49,13 +43,13 @@ public class BloodEffect : MonoBehaviour
 
     // ───────────────────────────── ② 外观 ─────────────────────────────
     [Header("② 外观 Look")]
-    [Tooltip("血点精灵。留空 = 运行时自动生成一个 1x1 白色像素点")]
+    [Tooltip("血点精灵。留空 = 用预制体里各血滴 SpriteRenderer 已经绑定的精灵；一般不用改")]
     public Sprite dropSprite;
 
     [Tooltip("血的颜色。偏暗的红最像血，纯鲜红会像颜料")]
     public Color color = new Color(0.72f, 0.06f, 0.12f, 1f);
 
-    [Tooltip("留空 = 用默认精灵材质。URP 2D 暗场景里想让血点跟着光照变暗，在这里指定 Sprite-Lit-Default")]
+    [Tooltip("留空 = 用预制体里血滴 SpriteRenderer 自带的材质；要统一换材质时才在这里指定")]
     public Material spriteMaterial;
 
     [Tooltip("排序层（Sorting Layer）。必须比背景/地面/角色更靠前，否则血点会被瓦片整个挡住。\n" +
@@ -78,6 +72,13 @@ public class BloodEffect : MonoBehaviour
 
     public Color flashColor = Color.white;
 
+    // ───────────────────────────── ④ 预制体预摆对象 ─────────────────────────────
+    [Header("④ 预制体预摆对象（BloodEffect.prefab 子级）")]
+    [SerializeField] private Transform dropRoot;
+    [SerializeField] private SpriteRenderer[] dropRenderers;
+    [SerializeField] private Transform flashRoot;
+    [SerializeField] private SpriteRenderer flashRenderer;
+
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private class Drop
     {
@@ -90,29 +91,56 @@ public class BloodEffect : MonoBehaviour
         public float size;
     }
 
-    private readonly List<Drop> drops = new List<Drop>(16);
+    private readonly List<Drop> drops = new List<Drop>(24);
 
     private bool playing;
-    private Transform flashTf;
-    private SpriteRenderer flashSr;
+    private bool flashActive;
     private float flashAge;
 
     private string resolvedLayer;   // 缓存的排序层名，避免每个血点都遍历一次
 
-    private static Sprite fallbackSprite;
+    private void Awake()
+    {
+        ResolveRendererReferences();
+        if (flashRenderer != null)
+            flashRenderer.enabled = false;
+    }
+
+    private void ResolveRendererReferences()
+    {
+        if (dropRenderers == null || dropRenderers.Length == 0)
+        {
+            Transform root = dropRoot != null ? dropRoot : transform;
+            var found = new List<SpriteRenderer>(root.childCount);
+            for (int i = 0; i < root.childCount; i++)
+            {
+                SpriteRenderer child = root.GetChild(i).GetComponent<SpriteRenderer>();
+                if (child != null) found.Add(child);
+            }
+            dropRenderers = found.ToArray();
+        }
+
+        if (flashRenderer == null && flashRoot != null)
+            flashRenderer = flashRoot.GetComponent<SpriteRenderer>();
+    }
 
     // ═════════════════════════════ 对外入口 ═════════════════════════════
     /// <summary>
     /// 在 position 生成一次血效，朝 direction 喷。
-    /// prefab 传 null 就用代码内置的默认效果；sizeScale 缩放整体大小；tint 传 null 表示不改颜色。
+    /// prefab 必须是挂了 BloodEffect 的预制体（玩法对象在 Inspector 里拖好，例如 BloodEffect.prefab）；
+    /// 没传时直接跳过并提示，不再用代码凭空生成默认血效。
     /// </summary>
     public static BloodEffect Spawn(Vector2 position, Vector2 direction, BloodEffect prefab = null,
                                     float sizeScale = 1f, Color? tint = null,
                                     int countOverride = 0, float countScale = 1f)
     {
-        BloodEffect fx = prefab != null
-            ? Instantiate(prefab, position, Quaternion.identity)
-            : CreateDefault(position);
+        if (prefab == null)
+        {
+            Debug.LogWarning("[BloodEffect] 没有指定血效预制体，已跳过血效。请把 BloodEffect.prefab 拖到 Enemy / Spike 的 Blood Effect Prefab 字段。");
+            return null;
+        }
+
+        BloodEffect fx = Instantiate(prefab, position, Quaternion.identity);
 
         if (sizeScale > 0f && !Mathf.Approximately(sizeScale, 1f))
         {
@@ -137,41 +165,82 @@ public class BloodEffect : MonoBehaviour
         if (playing) return;
         playing = true;
 
+        ResolveRendererReferences();
+        if (dropRenderers == null || dropRenderers.Length == 0)
+        {
+            Debug.LogWarning("[BloodEffect] 预制体缺少预摆血滴（Drop_01...），已跳过血效。", this);
+            Destroy(gameObject, 0.05f);
+            return;
+        }
+
         if (direction.sqrMagnitude < 1e-4f) direction = Vector2.right;
         direction.Normalize();
 
-        Sprite sprite = dropSprite != null ? dropSprite : GetFallbackSprite();
         float baseAngle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg + upwardAngle;
+        int count = Mathf.Clamp(dropCount, 0, dropRenderers.Length);
 
         drops.Clear();
-        for (int i = 0; i < dropCount; i++)
+        for (int i = 0; i < dropRenderers.Length; i++)
         {
-            var go = new GameObject("drop");
-            go.transform.SetParent(transform, false);
+            SpriteRenderer sr = dropRenderers[i];
+            if (sr == null) continue;
 
-            var sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = sprite;
+            bool use = i < count;
+            if (sr.gameObject.activeSelf != use)
+                sr.gameObject.SetActive(use);
+            if (!use) continue;
+
+            if (dropSprite != null) sr.sprite = dropSprite;
             if (spriteMaterial != null) sr.sharedMaterial = spriteMaterial;
+            sr.enabled = true;
             sr.color = color;
             ApplySorting(sr, 0);
 
             float angle = (baseAngle + Random.Range(-spreadAngle, spreadAngle)) * Mathf.Deg2Rad;
             float speed = Random.Range(speedRange.x, speedRange.y);
 
-            var d = new Drop
+            Transform tf = sr.transform;
+            tf.localPosition = Vector3.zero;
+            tf.localRotation = Quaternion.identity;
+
+            Drop d = new Drop
             {
-                tf = go.transform,
+                tf = tf,
                 sr = sr,
                 vel = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * speed,
+                local = Vector2.zero,
                 age = 0f,
                 life = Random.Range(lifeRange.x, lifeRange.y),
                 size = dropSize * Random.Range(0.8f, 1.2f)
             };
-            d.tf.localScale = Vector3.one * d.size;
+            tf.localScale = Vector3.one * d.size;
             drops.Add(d);
         }
 
-        if (impactFlash) CreateFlash(sprite);
+        if (impactFlash && flashRenderer != null)
+        {
+            if (flashRoot != null)
+            {
+                if (!flashRoot.gameObject.activeSelf)
+                    flashRoot.gameObject.SetActive(true);
+                flashRoot.localPosition = Vector3.zero;
+                flashRoot.localRotation = Quaternion.identity;
+            }
+            if (dropSprite != null) flashRenderer.sprite = dropSprite;
+            if (spriteMaterial != null) flashRenderer.sharedMaterial = spriteMaterial;
+            flashRenderer.enabled = true;
+            flashRenderer.color = flashColor;
+            ApplySorting(flashRenderer, 1);
+            flashRenderer.transform.localScale = Vector3.one * (flashSize * 0.4f);
+            flashAge = 0f;
+            flashActive = true;
+        }
+        else if (flashRenderer != null)
+        {
+            flashRenderer.enabled = false;
+            if (flashRenderer.gameObject != gameObject && flashRenderer.gameObject.activeSelf)
+                flashRenderer.gameObject.SetActive(false);
+        }
 
         Destroy(gameObject, MaxLife() + 0.05f);
     }
@@ -185,12 +254,10 @@ public class BloodEffect : MonoBehaviour
         if (dt <= 0f) return;
 
         float damp = Mathf.Exp(-drag * dt);   // 速度衰减：与帧率无关，改重力/阻力不用重新调
-
         for (int i = 0; i < drops.Count; i++)
         {
             Drop d = drops[i];
             d.age += dt;
-
             if (d.age >= d.life)
             {
                 if (d.sr.enabled) d.sr.enabled = false;
@@ -206,49 +273,36 @@ public class BloodEffect : MonoBehaviour
             d.tf.localScale = Vector3.one * Mathf.Lerp(d.size, d.size * endScale, k);
         }
 
-        UpdateFlash(dt);
+        if (flashActive)
+            UpdateFlash(dt);
     }
 
     // ═════════════════════════════ 白闪 ═════════════════════════════
-    private void CreateFlash(Sprite sprite)
-    {
-        var go = new GameObject("flash");
-        go.transform.SetParent(transform, false);
-
-        flashSr = go.AddComponent<SpriteRenderer>();
-        flashSr.sprite = sprite;
-        if (spriteMaterial != null) flashSr.sharedMaterial = spriteMaterial;
-        flashSr.color = flashColor;
-        ApplySorting(flashSr, 1);   // 压在所有血点上面
-        flashTf = go.transform;
-
-        flashTf.localScale = Vector3.one * (flashSize * 0.4f);   // 从小到大炸开
-        flashAge = 0f;
-    }
-
     private void UpdateFlash(float dt)
     {
-        if (flashTf == null || flashSr == null) return;
+        if (flashRenderer == null) return;
 
         flashAge += dt;
         float k = Mathf.Clamp01(flashAge / Mathf.Max(0.01f, flashTime));
-
         if (k >= 1f)
         {
-            if (flashSr.enabled) flashSr.enabled = false;
+            flashActive = false;
+            flashRenderer.enabled = false;
+            if (flashRenderer.gameObject != gameObject && flashRenderer.gameObject.activeSelf)
+                flashRenderer.gameObject.SetActive(false);
             return;
         }
 
-        flashTf.localScale = Vector3.one * Mathf.Lerp(flashSize * 0.4f, flashSize, k);
+        flashRenderer.transform.localScale = Vector3.one * Mathf.Lerp(flashSize * 0.4f, flashSize, k);
 
         Color c = flashColor;
         c.a = 1f - k;
-        flashSr.color = c;
+        flashRenderer.color = c;
     }
 
     // ═════════════════════════════ 工具 ═════════════════════════════
     /// <summary>
-    /// 给运行时代的 SpriteRenderer 指排序层。
+    /// 给预制体里的 SpriteRenderer 指排序层。
     /// 不设的话默认落在 Default 层，会被 BackGround / Ground 这类更靠前的排序层整个挡掉
     /// （sortingOrder 只在同层内比较，跨层时层顺序优先）。
     /// </summary>
@@ -292,30 +346,5 @@ public class BloodEffect : MonoBehaviour
         float m = Mathf.Max(lifeRange.x, lifeRange.y);
         if (impactFlash) m = Mathf.Max(m, flashTime);
         return Mathf.Max(0.05f, m);
-    }
-
-    private static BloodEffect CreateDefault(Vector2 position)
-    {
-        var go = new GameObject("BloodEffect");
-        go.transform.position = position;
-        return go.AddComponent<BloodEffect>();
-    }
-
-    // 运行时生成一个 1x1 白点，Point 过滤 —— 这样不依赖任何贴图资源，也永远不会"糊"
-    private static Sprite GetFallbackSprite()
-    {
-        if (fallbackSprite != null) return fallbackSprite;
-
-        var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
-        {
-            filterMode = FilterMode.Point,
-            wrapMode = TextureWrapMode.Clamp
-        };
-        tex.SetPixel(0, 0, Color.white);
-        tex.Apply();
-
-        fallbackSprite = Sprite.Create(tex, new Rect(0f, 0f, 1f, 1f), new Vector2(0.5f, 0.5f), 1f);
-        fallbackSprite.name = "BloodPixel";
-        return fallbackSprite;
     }
 }

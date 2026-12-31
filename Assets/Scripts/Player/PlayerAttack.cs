@@ -78,16 +78,10 @@ public class PlayerAttack : MonoBehaviour
     [Tooltip("没选中 Player 时也画一层淡的判定框，调参数好找。项目后期可以关掉")]
     public bool alwaysShowGizmo = true;
 
-    [Header("⑧ 游戏画面里的判定框 Runtime Overlay")]
-    [Tooltip("Gizmo 只在 Scene 视图可见，Game 视图永远不画。这个开关用半透明方块把判定框画进画面里")]
-    public Key toggleKey = Key.F1;
-
-    [Tooltip("判定框的透明度。0.25 左右既能看清又不挡视线")]
-    [Range(0.02f, 0.8f)] public float overlayAlpha = 0.25f;
-
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private PlayerController pc;
     private SpriteRenderer sr;
+    private NetworkPlayer attackOwner;
 
     private readonly List<Collider2D> hits = new List<Collider2D>(8);
     private readonly HashSet<Collider2D> hitOnce = new HashSet<Collider2D>();
@@ -99,11 +93,7 @@ public class PlayerAttack : MonoBehaviour
     private bool inAttack;
     private bool windowDone;
     private int hitCountThisAttack;   // 本次攻击打中几个目标，用来判断「空挥」
-
-    private bool overlayOn;
-    private SpriteRenderer overlaySr;
-    private GameObject overlayGo;
-    private static Sprite overlaySprite;
+    private int attackSwingId;        // 每次新挥砍递增，服务器用它做同一次挥砍内的目标去重和回血次数上限
 
     /// <summary>当前朝向：1 = 右，-1 = 左。优先看 SpriteRenderer.flipX。</summary>
     public int Facing
@@ -120,6 +110,7 @@ public class PlayerAttack : MonoBehaviour
     {
         pc = GetComponent<PlayerController>();
         sr = GetComponent<SpriteRenderer>();
+        attackOwner = GetComponentInParent<NetworkPlayer>();
 
         filter = new ContactFilter2D();
         filter.useLayerMask = true;
@@ -136,19 +127,11 @@ public class PlayerAttack : MonoBehaviour
     private void OnDisable()
     {
         ResetWindow();
-        if (overlaySr != null) overlaySr.enabled = false;
-    }
-
-    private void OnDestroy()
-    {
-        if (overlayGo != null) Destroy(overlayGo);
     }
 
     // ═════════════════════════════ 每帧 ═════════════════════════════
     private void Update()
     {
-        UpdateOverlay();
-
         if (!autoDrive || pc == null) return;
 
         if (!pc.IsAttacking)
@@ -163,6 +146,7 @@ public class PlayerAttack : MonoBehaviour
             windowDone = false;
             hitOnce.Clear();
             hitCountThisAttack = 0;
+            unchecked { attackSwingId++; }
 
             // 用控制器记录的起始时刻，比在这里取 Time.time 准一帧
             attackStart = pc.AttackStartTime;
@@ -189,6 +173,7 @@ public class PlayerAttack : MonoBehaviour
     private void ResolveWindow()
     {
         float len = Mathf.Max(0.01f, pc.AttackClipLength);
+        float intervalScale = Mathf.Clamp(pc.AttackIntervalScale, 0.1f, 1f);
 
         if (useFrameWindow)
         {
@@ -205,8 +190,12 @@ public class PlayerAttack : MonoBehaviour
             winEnd = hitWindowEnd * len;
         }
 
-        winStart = Mathf.Clamp(winStart, 0f, len);
-        winEnd = Mathf.Clamp(winEnd, winStart, len);
+        // 攻速提升/拔刀会让 Animator 按 1/intervalScale 加速播放，判定窗口也要同步压缩到真实时间。
+        winStart *= intervalScale;
+        winEnd *= intervalScale;
+        float timelineLength = len * intervalScale;
+        winStart = Mathf.Clamp(winStart, 0f, timelineLength);
+        winEnd = Mathf.Clamp(winEnd, winStart, timelineLength);
     }
 
     private void ResetWindow()
@@ -225,7 +214,7 @@ public class PlayerAttack : MonoBehaviour
         Vector2 center = GetBoxCenter();
 
         hits.Clear();
-        int count = Physics2D.OverlapBox(center, boxSize, 0f, filter, hits);
+        int count = Physics2D.OverlapBox(center, GetScaledBoxSize(), 0f, filter, hits);
 
         for (int i = 0; i < count; i++)
         {
@@ -240,7 +229,24 @@ public class PlayerAttack : MonoBehaviour
 
     private Vector2 GetBoxCenter()
     {
-        return (Vector2)transform.position + new Vector2(boxOffset.x * Facing, boxOffset.y);
+        float rangeScale = CurrentRangeScale;
+        return (Vector2)transform.position +
+               new Vector2(boxOffset.x * rangeScale * Facing, boxOffset.y);
+    }
+
+    private Vector2 GetScaledBoxSize()
+    {
+        return new Vector2(boxSize.x * CurrentRangeScale, boxSize.y);
+    }
+
+    private float CurrentRangeScale
+    {
+        get
+        {
+            if (attackOwner == null && Application.isPlaying)
+                attackOwner = GetComponentInParent<NetworkPlayer>();
+            return attackOwner != null ? Mathf.Max(1f, attackOwner.MeleeRangeScale) : 1f;
+        }
     }
 
     private void ApplyHit(Collider2D col)
@@ -262,24 +268,35 @@ public class PlayerAttack : MonoBehaviour
         bool networkManaged = networkEnemy != null && networkEnemy.IsSpawned;
         Vector2 requestImpulse = new Vector2(Facing, knockbackUp).normalized * knockback;
         int finalDamage = damage;
-        NetworkPlayer attackOwner = GetComponentInParent<NetworkPlayer>();
         if (attackOwner != null)
             finalDamage = Mathf.Max(1, finalDamage + attackOwner.MeleeDamageBonus);
 
         if (networkManaged)
         {
-            // 联机敌人的血量和死亡只由房主结算。客户端只请求，不能再调用一次
-            // target.TakeDamage：那样客户端会先自己扣一遍血，房主再扣一遍，两边对不上。
-            // 房主自己攻击时直接进权威入口，并把自己记为最后一刀的归属者。
-            if (networkEnemy.IsServer)
+            // 联机敌人的血量、暴击和升级加成只由服务器结算。Owner 只上报“这一刀碰到了谁”，
+            // 服务器按自己的升级层数、Buff 和攻击范围校验后再计算伤害。
+            if (attackOwner != null && attackOwner.IsSpawned)
+            {
+                attackOwner.RequestMeleeHit(networkEnemy, transform.position, requestImpulse, attackSwingId);
+            }
+            else if (networkEnemy.IsServer)
+            {
                 networkEnemy.ApplyAuthoritativeDamage(
-                    finalDamage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId);
-            else
-                networkEnemy.RequestDamageRpc(finalDamage, transform.position, requestImpulse);
+                    finalDamage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId,
+                    criticalHit: false, source: DamageSource.Melee);
+            }
+            else if (debugHits)
+            {
+                Debug.LogWarning("[攻击] 联机敌人只能由拥有 NetworkPlayer 的玩家发起服务器命中请求。", col);
+            }
         }
         else
         {
+            Enemy localEnemy = target as Enemy;
+            bool wasDead = localEnemy != null && localEnemy.IsDead;
             target.TakeDamage(finalDamage, transform.position);
+            if (localEnemy != null && !wasDead && localEnemy.IsDead)
+                KillFeedPopup.NotifyLocalKill(false);
 
             // 击退：只有动态刚体能被推动。
             // hitLayers 默认是「全部层」，判定盒会同时框到地面（Static 刚体）和墙，
@@ -301,10 +318,7 @@ public class PlayerAttack : MonoBehaviour
         {
             if (networkManaged)
             {
-                if (networkEnemy.IsServer)
-                    Debug.Log($"[攻击] 命中 {col.name}，房主已结算 {finalDamage} 点伤害", col);
-                else
-                    Debug.Log($"[攻击] 命中 {col.name}，已请求房主结算 {finalDamage} 点伤害", col);
+                Debug.Log($"[攻击] 命中 {col.name}，已向服务器请求结算（swing={attackSwingId}）", col);
             }
             else if (target is Enemy enemy)
                 Debug.Log($"[攻击] 命中 {col.name} → 剩 HP {enemy.CurrentHp}/{enemy.MaxHp}", enemy);
@@ -344,8 +358,9 @@ public class PlayerAttack : MonoBehaviour
     private void LogWhiff()
     {
         Vector2 c = GetBoxCenter();
+        Vector2 size = GetScaledBoxSize();
         Debug.Log($"[攻击] 本次判定 0 命中。盒子中心 ({c.x:F2}, {c.y:F2})，" +
-                  $"尺寸 {boxSize.x:F2}×{boxSize.y:F2}，层掩码 {hitLayers.value}，" +
+                  $"尺寸 {size.x:F2}×{size.y:F2}，攻击范围倍率 {CurrentRangeScale:F2}，层掩码 {hitLayers.value}，" +
                   $"判定窗口 {winStart:F3}~{winEnd:F3}s（时长 {(winEnd - winStart):F3}s）", this);
     }
 
@@ -356,6 +371,7 @@ public class PlayerAttack : MonoBehaviour
     public void PerformHit()
     {
         hitOnce.Clear();
+        unchecked { attackSwingId++; }
         Scan();
     }
 
@@ -375,8 +391,9 @@ public class PlayerAttack : MonoBehaviour
 
     private void DrawBox(bool selected)
     {
-        Vector3 center = transform.position + new Vector3(boxOffset.x * Facing, boxOffset.y, 0f);
-        Vector3 size = new Vector3(boxSize.x, boxSize.y, 0.02f);
+        float rangeScale = CurrentRangeScale;
+        Vector3 center = transform.position + new Vector3(boxOffset.x * rangeScale * Facing, boxOffset.y, 0f);
+        Vector3 size = new Vector3(boxSize.x * rangeScale, boxSize.y, 0.02f);
 
         // 攻击判定生效中变红，其余时候是黄色
         bool hitting = Application.isPlaying && inAttack && !windowDone;
@@ -392,67 +409,6 @@ public class PlayerAttack : MonoBehaviour
             Gizmos.color = new Color(wire.r, wire.g, wire.b, 0.12f);   // 淡填充，比纯线框显眼
             Gizmos.DrawCube(center, size);
         }
-    }
-
-    // ═════════════════════════════ 运行时判定框（Game 视图可见） ═════════════════════════════
-    // Gizmos 只在 Scene 视图绘制，所以这里额外用一个 SpriteRenderer 方块画进画面。
-    // 按 F1 开关，判定生效时变红，方便对着动画看判定帧对不对。
-    private void UpdateOverlay()
-    {
-        var kb = Keyboard.current;
-        if (kb != null && kb[toggleKey].wasPressedThisFrame) overlayOn = !overlayOn;
-
-        if (!overlayOn)
-        {
-            if (overlaySr != null && overlaySr.enabled) overlaySr.enabled = false;
-            return;
-        }
-
-        if (overlaySr == null) CreateOverlay();
-
-        Vector2 center = GetBoxCenter();
-        overlayGo.transform.position = new Vector3(center.x, center.y, 0f);
-        overlayGo.transform.localScale = new Vector3(boxSize.x, boxSize.y, 1f);
-
-        bool hitting = inAttack && !windowDone;
-        overlaySr.color = hitting
-            ? new Color(1f, 0.2f, 0.15f, overlayAlpha)
-            : new Color(1f, 0.85f, 0.1f, overlayAlpha * 0.75f);
-        overlaySr.enabled = true;
-    }
-
-    private void CreateOverlay()
-    {
-        overlayGo = new GameObject("HitBoxDebug");
-        overlaySr = overlayGo.AddComponent<SpriteRenderer>();
-        overlaySr.sprite = GetOverlaySprite();
-        overlaySr.sortingLayerName = TopSortingLayerName();   // 压在最前面，不会被瓦片挡住
-        overlaySr.sortingOrder = 999;
-        overlaySr.color = new Color(1f, 0.85f, 0.1f, overlayAlpha);
-    }
-
-    private static string TopSortingLayerName()
-    {
-        var all = SortingLayer.layers;   // 从后往前，最后一个最靠前
-        return all.Length > 0 ? all[all.Length - 1].name : "Default";
-    }
-
-    // 1x1 白色像素，PPU=1 → 一单位见方，缩放成 boxSize 就是判定框大小
-    private static Sprite GetOverlaySprite()
-    {
-        if (overlaySprite != null) return overlaySprite;
-
-        var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
-        {
-            filterMode = FilterMode.Point,
-            wrapMode = TextureWrapMode.Clamp
-        };
-        tex.SetPixel(0, 0, Color.white);
-        tex.Apply();
-
-        overlaySprite = Sprite.Create(tex, new Rect(0f, 0f, 1f, 1f), new Vector2(0.5f, 0.5f), 1f);
-        overlaySprite.name = "HitBoxDebugPixel";
-        return overlaySprite;
     }
 }
 

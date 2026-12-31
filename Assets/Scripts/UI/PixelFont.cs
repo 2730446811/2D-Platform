@@ -31,7 +31,10 @@ public static class PixelFont
     {
         get
         {
-            if (tmpFontAsset != null) return tmpFontAsset;
+            // 关闭 Domain Reload 连续 Play 时，上一次运行创建的字体材质会被销毁；
+            // 旧字体资产即使还活着也不能再用，否则 TMP 会报“Font Atlas Texture ... is missing”。
+            if (tmpFontAsset != null && tmpFontAsset.material != null) return tmpFontAsset;
+            tmpFontAsset = null;
 
             Font source = Gui;
             if (source == null) return null;
@@ -61,6 +64,14 @@ public static class PixelFont
     {
         TMP_FontAsset font = Tmp;
         if (text != null && font != null) text.font = font;
+    }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        guiFont = null;
+        tmpFontAsset = null;
+        warned = false;
     }
 
     private static void WarnMissingOnce()

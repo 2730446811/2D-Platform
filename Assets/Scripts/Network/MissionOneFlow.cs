@@ -8,10 +8,10 @@ using UnityEngine.UI;
 
 /// <summary>
 /// 任务一正式流程（服务器权威）：
-/// A 区清场 → 进 B 区 → B 洞穴持续出怪 → 找右侧引导者 → 传送到 C 区 →
-/// C 第一波 → 平台区 → C 第二波 → 最右洞穴持续出蝙蝠 → 长按 F 安放炸弹 →
-/// 全队跑到最左侧 → 3 秒倒计时 → 传送到 B 区引导者面前 → 结束演出 → 成功结算回大厅。
-/// 旧的 C 区右侧撤离门原型由 MissionExtractGate.allowExtraction 关闭；全灭失败仍由它处理。
+/// A 区清场（4 小波）→ 进 B 区（4 小波，清完才能对话）→ 找右侧引导者对话 → 打开左侧洞穴门口的传送门 → 进入传送门到 C 区 →
+/// C 第一警戒区（4 小波）→ 平台区 → C 第二警戒区（4 小波）→ 最右洞穴持续出蝙蝠（安放后加速追猎）→
+/// 长按 F 安放炸弹 → 全队跑到最左侧 → 3 秒倒计时 → 传送到 B 区引导者面前 → 结束演出 → 成功结算回大厅。
+/// 陈旧的原型出口由 MissionExtractGate.allowExtraction 关闭；全灭失败仍由它处理。
 /// </summary>
 [DisallowMultipleComponent]
 [RequireComponent(typeof(NetworkObject))]
@@ -41,6 +41,9 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [SerializeField] private NetworkWaveDirector cWave1Director;
     [SerializeField] private NetworkWaveDirector cWave2Director;
     [SerializeField] private NetworkWaveDirector cCaveDirector;
+    [Tooltip("最终逃跑阶段（EscapeRun）洞穴蝙蝠的追击速度；玩家基础移速 6，这里设为 6.6（比玩家快 10%，靠冲刺拉开）。")]
+    [Min(0f)]
+    [SerializeField] private float escapeCaveBatChaseSpeed = 6.6f;
 
     [Header("区域与锚点")]
     [SerializeField] private Transform aPlayerSpawn;
@@ -53,11 +56,17 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [SerializeField] private Transform cCavePoint;
     [SerializeField] private Transform bEndingTeleportPoint;
 
+    [Header("B 区引导者 / 洞穴传送门")]
+    [Tooltip("对话完成后打开的 B 区左侧洞穴门口传送门视觉对象（Region_B/B_CaveExitGate/PortalVisual）")]
+    [SerializeField] private GameObject bCaveExitGate;
+    [Tooltip("B 区左侧洞穴门口的传送触发区（Region_B/B_CaveExitGate 上的 BoxCollider2D）；全员进入后一起传送 C 区")]
+    [SerializeField] private BoxCollider2D bCaveExitZone;
+
     [Header("Camera / 灯光（从 AreaExit 的 B、C 目标带入）")]
     [SerializeField] private Vector2 bCameraMin = new Vector2(530f, -11f);
     [SerializeField] private Vector2 bCameraMax = new Vector2(625f, 23f);
-    [SerializeField] private Vector2 cCameraMin = new Vector2(1004.73f, -8f);
-    [SerializeField] private Vector2 cCameraMax = new Vector2(1150.27f, 11f);
+    [SerializeField] private Vector2 cCameraMin = new Vector2(1003.32574f, -8f);
+    [SerializeField] private Vector2 cCameraMax = new Vector2(1149.56641f, 11f);
     [SerializeField] private Color bLightColor = new Color(1f, 0.9569f, 0.8392f, 1f);
     [SerializeField] private float bLightIntensity = 1f;
     [SerializeField] private Color cLightColor = new Color(1f, 0.9569f, 0.8392f, 1f);
@@ -90,9 +99,9 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [Header("右上角提示文案 · A 区")]
     [SerializeField, Tooltip("A 区出生后、进入波次触发区前")]
     private string aHintAdvance = "向东方（右边）前往B区询问幸存者";
-    [SerializeField, Tooltip("A 区波次进行中（包含三波之间的间隔）")]
+    [SerializeField, Tooltip("A 区波次进行中（包含四小波之间的间隔）；运行时自动追加当前小波与剩余数量")]
     private string aHintAmbush = "遭遇战！";
-    [SerializeField, Tooltip("A 区三波清完后、前往 B 区途中")]
+    [SerializeField, Tooltip("A 区四小波清完后、前往 B 区途中")]
     private string aHintContinue = "继续前进";
 
     private readonly NetworkVariable<int> stage = new NetworkVariable<int>(
@@ -102,6 +111,11 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
     private readonly NetworkVariable<float> stageTimer = new NetworkVariable<float>(
         0f,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server);
+
+    private readonly NetworkVariable<bool> bCaveExitUnlocked = new NetworkVariable<bool>(
+        false,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Server);
 
@@ -115,6 +129,13 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
     public MissionStage CurrentStage => (MissionStage)stage.Value;
     public float StageTimer => stageTimer.Value;
+    public bool IsBCaveExitUnlocked => bCaveExitUnlocked.Value;
+
+    /// <summary>B 区引导者当前是否可对话：B 区四小波已清完、且尚未打开去 C 区的传送门。</summary>
+    public bool CanTalkToBGuide =>
+        CurrentStage == MissionStage.BHub &&
+        bLoopDirector != null && bLoopDirector.IsCleared &&
+        !bCaveExitUnlocked.Value;
 
     /// <summary>任意波次（A、B 洞穴、C1/C2、C 炸弹洞穴）正在出怪/战斗中。</summary>
     public bool HasActiveWave =>
@@ -128,11 +149,13 @@ public sealed class MissionOneFlow : NetworkBehaviour
     {
         base.OnNetworkSpawn();
         stage.OnValueChanged += HandleStageChanged;
+        bCaveExitUnlocked.OnValueChanged += HandleBCaveExitUnlockedChanged;
 
         if (IsServer)
         {
             stage.Value = (int)MissionStage.EnteringA;
             stageTimer.Value = 0f;
+            bCaveExitUnlocked.Value = false;
             BeginQuestRunOnAuthority();
             ValidateReferencesOnce();
             pendingResumeSave = MissionSaveSystem.BeginMissionSession(this);
@@ -146,11 +169,14 @@ public sealed class MissionOneFlow : NetworkBehaviour
         }
 
         ApplyLocalStage(CurrentStage);
+        ApplyBCaveExitGate(bCaveExitUnlocked.Value);
     }
 
     public override void OnNetworkDespawn()
     {
         stage.OnValueChanged -= HandleStageChanged;
+        bCaveExitUnlocked.OnValueChanged -= HandleBCaveExitUnlockedChanged;
+        ApplyBCaveExitGate(false);
         NetworkPlayer local = FindLocalPlayer();
         if (local != null) local.SetMissionFlowInputLock(false);
         if (escapeCountdownView != null) escapeCountdownView.Hide();
@@ -216,8 +242,29 @@ public sealed class MissionOneFlow : NetworkBehaviour
                     if (bLoopDirector != null && !bLoopDirector.TryBeginSequenceServer())
                         return;
                     SetStageServer(MissionStage.BHub);
-                    Debug.Log("[MissionOneFlow] 全队进入 B 区营地：持续波次开始，找右侧引导者对话。", this);
+                    Debug.Log("[MissionOneFlow] 全队进入 B 区：开始 B 区四小波，清完后再找右侧引导者对话。", this);
                 }
+                break;
+
+            case MissionStage.BHub:
+                // 波次清完后由右侧引导者对话打开洞穴门口传送门；解锁后全员进入传送区才一起去 C 区。
+                if (!bCaveExitUnlocked.Value || bCaveExitZone == null) break;
+                if (!AllAlivePlayersIn(bCaveExitZone)) break;
+                if (cSpawnPoint == null)
+                {
+                    Debug.LogError("[MissionOneFlow] 缺少 cSpawnPoint，无法从 B 区传送前往 C 区。", this);
+                    break;
+                }
+
+                NetworkPlayer.BroadcastTeamTeleport(
+                    cSpawnPoint.position,
+                    cCameraMin,
+                    cCameraMax,
+                    cLightColor,
+                    cLightIntensity);
+                bCaveExitUnlocked.Value = false;
+                SetStageServer(MissionStage.EnteringC);
+                Debug.Log("[MissionOneFlow] 全员进入 B 区洞穴门口传送门：前往 C 区。", this);
                 break;
 
             case MissionStage.EnteringC:
@@ -249,7 +296,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
             case MissionStage.EscapeRun:
                 if (AllAlivePlayersIn(cEscapeArea))
                 {
-                    if (bLoopDirector != null) bLoopDirector.StopAndClearServer();
                     SetStageServer(MissionStage.EscapeCountdown, Mathf.Max(0.1f, escapeCountdownSeconds));
                     Debug.Log("[MissionOneFlow] 全员到达最左侧，开始 3 秒撤离倒计时。", this);
                 }
@@ -345,6 +391,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
         if (!IsServer) return;
         stage.Value = (int)next;
         stageTimer.Value = Mathf.Max(0f, timer);
+        if (next == MissionStage.EscapeRun && cCaveDirector != null)
+            cCaveDirector.SetBatChaseSpeedOverrideServer(escapeCaveBatChaseSpeed);
         SyncQuestObjectivesForStage(next);
         if (allowAutoSave && MissionSaveSystem.IsAutoSaveStage(next))
             MissionSaveSystem.TrySaveCheckpoint(this);
@@ -530,7 +578,10 @@ public sealed class MissionOneFlow : NetworkBehaviour
             bLoopDirector.TryBeginSequenceServer();
         else if ((restored == MissionStage.CaveApproach || restored == MissionStage.EscapeRun) &&
                  cCaveDirector != null)
-            cCaveDirector.TryBeginSequenceServer();
+        {
+            if (cCaveDirector.TryBeginSequenceServer() && restored == MissionStage.EscapeRun)
+                cCaveDirector.SetBatChaseSpeedOverrideServer(escapeCaveBatChaseSpeed);
+        }
 
         Debug.Log("[MissionOneFlow] 已恢复检查点：" + restored + "，位置=("
             + player.transform.position.x.ToString("0.0") + ","
@@ -556,6 +607,18 @@ public sealed class MissionOneFlow : NetworkBehaviour
         ApplyLocalStage((MissionStage)current);
     }
 
+    private void HandleBCaveExitUnlockedChanged(bool previous, bool current)
+    {
+        ApplyBCaveExitGate(current);
+    }
+
+    /// <summary>服务器/客户端共用：打开或收起 B 区洞穴门口的 C 区传送门视觉。</summary>
+    private void ApplyBCaveExitGate(bool unlocked)
+    {
+        if (bCaveExitGate != null && bCaveExitGate.activeSelf != unlocked)
+            bCaveExitGate.SetActive(unlocked);
+    }
+
     private void ApplyLocalStage(MissionStage next)
     {
         NetworkPlayer local = FindLocalPlayer();
@@ -578,7 +641,7 @@ public sealed class MissionOneFlow : NetworkBehaviour
     private void UpdateLocalInteraction()
     {
         MissionStage current = CurrentStage;
-        if (current != MissionStage.BHub && current != MissionStage.CaveApproach)
+        if (current != MissionStage.CaveApproach)
         {
             localBombHoldSeconds = 0f;
             bombRequestPending = false;
@@ -598,13 +661,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
             return;
         }
 
-        if (current == MissionStage.BHub)
-        {
-            if (IsLocalNear(bNpcPoint, bNpcUseRange) && GameInput.Interact.WasPressedThisFrame())
-                RequestTalkToNpcRpc();
-            return;
-        }
-
+        // B 区引导者的【F】对话已统一交给 InteractionManager（BGuideNpc 继承 Interactable）。
+        // 这里只保留 C 区最右洞穴的长按 F 安放炸弹。
         if (!IsLocalNear(cCavePoint, cCaveUseRange))
         {
             localBombHoldSeconds = 0f;
@@ -627,27 +685,28 @@ public sealed class MissionOneFlow : NetworkBehaviour
         }
     }
 
+    /// <summary>B 区引导者对话逐页读完后由 BGuideNpc 调用：请求服务器打开前往 C 区的洞穴门口传送门。</summary>
+    public void NotifyBGuideDialogueCompleted()
+    {
+        if (!CanTalkToBGuide) return;
+        RequestUnlockBCaveExitRpc();
+    }
+
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    private void RequestTalkToNpcRpc()
+    private void RequestUnlockBCaveExitRpc()
     {
         if (!IsSpawned || !IsServer || CurrentStage != MissionStage.BHub) return;
+        if (bLoopDirector == null || !bLoopDirector.IsCleared) return;
         if (bNpcPoint == null || !AnyAlivePlayerInRange(bNpcPoint.position, bNpcUseRange)) return;
-
-        if (bLoopDirector != null) bLoopDirector.StopAndClearServer();
-        if (cSpawnPoint == null)
+        if (bCaveExitUnlocked.Value) return;
+        if (bCaveExitZone == null)
         {
-            Debug.LogError("[MissionOneFlow] 缺少 cSpawnPoint，无法前往 C 区。", this);
+            Debug.LogError("[MissionOneFlow] 缺少 bCaveExitZone，引导者对话后无法打开 C 区传送门。", this);
             return;
         }
 
-        NetworkPlayer.BroadcastTeamTeleport(
-            cSpawnPoint.position,
-            cCameraMin,
-            cCameraMax,
-            cLightColor,
-            cLightIntensity);
-        SetStageServer(MissionStage.EnteringC);
-        Debug.Log("[MissionOneFlow] 已与引导者对话：清掉 B 区洞穴怪，全队前往 C 区。", this);
+        bCaveExitUnlocked.Value = true;
+        Debug.Log("[MissionOneFlow] 已与引导者完成对话：打开 B 区左侧洞穴门口的 C 区传送门。", this);
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
@@ -724,14 +783,16 @@ public sealed class MissionOneFlow : NetworkBehaviour
         if (referencesValidated) return;
         referencesValidated = true;
         if (aWaveDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 aWaveDirector，A 区清空不会自动进入 B 区。", this);
-        if (bLoopDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 bLoopDirector，B 区洞穴不会出怪。", this);
+        if (bLoopDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 bLoopDirector，B 区波次不会启动。", this);
         if (cWave1Director == null || cWave2Director == null) Debug.LogWarning("[MissionOneFlow] C 区波次引用不完整。", this);
-        if (cCaveDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 cCaveDirector，C 区最终洞穴不会持续出蝙蝠。", this);
+        if (cCaveDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 cCaveDirector，C 区最终洞穴不会出蝙蝠。", this);
         if (aPlayerSpawn == null) Debug.LogWarning("[MissionOneFlow] 未设置 aPlayerSpawn，玩家将使用旧的 A 区硬编码出生点。", this);
         if (bPlayArea == null || cWave1Trigger == null || cWave2Trigger == null || cEscapeArea == null)
             Debug.LogWarning("[MissionOneFlow] 区域触发引用不完整，流程会停住。", this);
         if (cSpawnPoint == null || bNpcPoint == null || cCavePoint == null)
             Debug.LogWarning("[MissionOneFlow] 传送/交互锚点引用不完整。", this);
+        if (bCaveExitGate == null || bCaveExitZone == null)
+            Debug.LogWarning("[MissionOneFlow] B 区洞穴传送门引用不完整，引导者对话后不会打开/触发前往 C 区的传送。", this);
     }
 
     // ═════════════════════════════ HUD ═════════════════════════════
@@ -794,25 +855,21 @@ public sealed class MissionOneFlow : NetworkBehaviour
         switch (current)
         {
             case MissionStage.EnteringA:
-                if (aWaveDirector != null && aWaveDirector.IsSequenceActive)
-                    return aHintAmbush;
-                if (aWaveDirector != null && aWaveDirector.IsCleared)
-                    return aHintContinue;
-                return aHintAdvance;
+                return GetArenaHint();
             case MissionStage.TravelToB:
                 return aHintContinue;
             case MissionStage.EnteringB:
                 return "B 区 · 与队友一起走到安全营地";
             case MissionStage.BHub:
-                return "B 区 · 去右侧找到引导者（靠近后按 F 对话）";
+                return GetBHubHint();
             case MissionStage.EnteringC:
-                return "C 区 · 前往入口警戒区，迎击第一波敌人";
+                return "C 区 · 前往入口警戒区，迎击第一场战斗（4 小波）";
             case MissionStage.CombatC1:
-                return "C 区 · 第一波敌人  剩余 " + Remaining(cWave1Director);
+                return FormatWaveHint("C 区 · 第一警戒区", cWave1Director);
             case MissionStage.PlatformRun:
                 return "利用悬空平台向右前进，进入第二道警戒区";
             case MissionStage.CombatC2:
-                return "C 区 · 第二波敌人  剩余 " + Remaining(cWave2Director);
+                return FormatWaveHint("C 区 · 第二警戒区", cWave2Director);
             case MissionStage.CaveApproach:
                 return "C 区 · 进入最右侧山洞，靠近后长按 F 安放炸弹";
             case MissionStage.EscapeRun:
@@ -828,8 +885,46 @@ public sealed class MissionOneFlow : NetworkBehaviour
         }
     }
 
-    private static int Remaining(NetworkWaveDirector director)
+    /// <summary>A 区右上角提示：出生前进 → 遭遇战（带四小波/剩余数）→ 清完继续前进。</summary>
+    private string GetArenaHint()
     {
-        return director != null ? director.RemainingEnemyCount : 0;
+        if (aWaveDirector == null) return aHintAdvance;
+        if (aWaveDirector.IsCleared) return aHintContinue;
+        if (!aWaveDirector.IsSequenceActive) return aHintAdvance;
+
+        return $"{aHintAmbush}  {GetWaveProgressText(aWaveDirector)}";
+    }
+
+    /// <summary>B 区营地提示：清完四小波前显示波次进度，清完后提示找引导者，对话后提示回洞穴门口进传送门。</summary>
+    private string GetBHubHint()
+    {
+        const string talkHint = "B 区 · 去右侧找到引导者（靠近后按 F 对话）";
+        const string returnHint = "B 区 · 返回左侧洞穴门口，进入传送门前往 C 区";
+        if (bLoopDirector == null) return talkHint;
+        if (bLoopDirector.IsSequenceActive)
+            return "B 区 · " + GetWaveProgressText(bLoopDirector);
+        if (!bLoopDirector.IsCleared)
+            return "B 区 · 准备迎击敌人";
+        return bCaveExitUnlocked.Value ? returnHint : talkHint;
+    }
+
+    private static string FormatWaveHint(string prefix, NetworkWaveDirector director)
+    {
+        if (director == null) return prefix;
+        if (director.IsSequenceActive)
+            return prefix + "  " + GetWaveProgressText(director);
+        return director.IsCleared ? prefix + " · 已清空" : prefix;
+    }
+
+    private static string GetWaveProgressText(NetworkWaveDirector director)
+    {
+        if (director == null) return string.Empty;
+        int totalWaves = Mathf.Max(0, director.WaveCount);
+        int wave = Mathf.Clamp(director.CurrentWaveNumber, 1, Mathf.Max(1, totalWaves));
+        if (director.Phase == NetworkWaveDirector.WavePhase.Resting && totalWaves > 0)
+            return $"第 {wave}/{totalWaves} 小波已清空 · 下一波即将到来";
+        if (totalWaves > 0)
+            return $"第 {wave}/{totalWaves} 小波  剩余 {director.RemainingEnemyCount}";
+        return $"剩余 {director.RemainingEnemyCount}";
     }
 }

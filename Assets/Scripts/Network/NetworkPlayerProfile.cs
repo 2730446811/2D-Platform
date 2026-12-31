@@ -18,6 +18,8 @@ public sealed partial class NetworkPlayer
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> profileMoveSpeedPercentBonus = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> profileCritChancePercent = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private bool profileStatsInitialized;
 
@@ -33,6 +35,7 @@ public sealed partial class NetworkPlayer
         profileMaxManaBonus.OnValueChanged += HandleProfileIntStatChanged;
         profileManaRegenBonus.OnValueChanged += HandleProfileFloatStatChanged;
         profileMoveSpeedPercentBonus.OnValueChanged += HandleProfileIntStatChanged;
+        profileCritChancePercent.OnValueChanged += HandleProfileIntStatChanged;
 
         if (IsOwner)
         {
@@ -51,6 +54,7 @@ public sealed partial class NetworkPlayer
         profileMaxManaBonus.OnValueChanged -= HandleProfileIntStatChanged;
         profileManaRegenBonus.OnValueChanged -= HandleProfileFloatStatChanged;
         profileMoveSpeedPercentBonus.OnValueChanged -= HandleProfileIntStatChanged;
+        profileCritChancePercent.OnValueChanged -= HandleProfileIntStatChanged;
     }
 
     private void HandleProfileIntStatChanged(int previous, int current)
@@ -68,14 +72,20 @@ public sealed partial class NetworkPlayer
     {
         if (!IsOwner || !IsSpawned) return;
         PlayerProfileData profile = PlayerProfile.Data;
+        int[] levels = profile.baseStatLevels;
+        if (levels == null || levels.Length < ProfileCatalog.BaseStats.Length)
+        {
+            Debug.LogWarning("[Profile] 本地档案属性数组不完整，已跳过上报。", this);
+            return;
+        }
         PublishProfileServerRpc(
-            profile.baseStatLevels[0], profile.baseStatLevels[1], profile.baseStatLevels[2],
-            profile.baseStatLevels[3], profile.baseStatLevels[4]);
+            levels[0], levels[1], levels[2],
+            levels[3], levels[4], levels[5]);
     }
 
     [Rpc(SendTo.Server)]
     private void PublishProfileServerRpc(int healthLevel, int attackLevel, int manaLevel,
-        int regenLevel, int speedLevel)
+        int regenLevel, int speedLevel, int critLevel)
     {
         if (!IsServer || !IsSpawned) return;
         if (healthLevel < 0) healthLevel = 0;
@@ -83,21 +93,25 @@ public sealed partial class NetworkPlayer
         if (manaLevel < 0) manaLevel = 0;
         if (regenLevel < 0) regenLevel = 0;
         if (speedLevel < 0) speedLevel = 0;
+        if (critLevel < 0) critLevel = 0;
 
         healthLevel = Mathf.Min(healthLevel, ProfileCatalog.BaseStats[0].MaxLevel);
         attackLevel = Mathf.Min(attackLevel, ProfileCatalog.BaseStats[1].MaxLevel);
         manaLevel = Mathf.Min(manaLevel, ProfileCatalog.BaseStats[2].MaxLevel);
         regenLevel = Mathf.Min(regenLevel, ProfileCatalog.BaseStats[3].MaxLevel);
         speedLevel = Mathf.Min(speedLevel, ProfileCatalog.BaseStats[4].MaxLevel);
+        critLevel = Mathf.Min(critLevel, ProfileCatalog.BaseStats[5].MaxLevel);
 
         profileMaxHealthBonus.Value = healthLevel * ProfileCatalog.BaseStats[0].AmountPerLevel;
         profileAttackBonus.Value = attackLevel * ProfileCatalog.BaseStats[1].AmountPerLevel;
         profileMaxManaBonus.Value = manaLevel * ProfileCatalog.BaseStats[2].AmountPerLevel;
         profileManaRegenBonus.Value = regenLevel * ProfileCatalog.BaseStats[3].AmountPerLevel;
         profileMoveSpeedPercentBonus.Value = speedLevel * ProfileCatalog.BaseStats[4].AmountPerLevel;
+        profileCritChancePercent.Value = critLevel * ProfileCatalog.BaseStats[5].AmountPerLevel;
         Debug.Log("[Profile] player " + OwnerClientId + " profile applied: HP+" + profileMaxHealthBonus.Value
             + " ATK+" + profileAttackBonus.Value + " MP+" + profileMaxManaBonus.Value
-            + " regen+" + profileManaRegenBonus.Value + " SPD+" + profileMoveSpeedPercentBonus.Value, this);
+            + " regen+" + profileManaRegenBonus.Value + " SPD+" + profileMoveSpeedPercentBonus.Value
+            + " CRIT+" + profileCritChancePercent.Value + "%", this);
     }
 
     /// <summary>服务器帧：按「回响」等级缓慢恢复法力。</summary>

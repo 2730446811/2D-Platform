@@ -25,7 +25,10 @@ public sealed class ProgressionTuning
     [Header("P2 补给 / 倒地救援")]
     [Min(0)] public int healthPotionPrice = 20;
     [Min(0)] public int manaPotionPrice = 20;
-    [Min(1)] public int healthPotionHeal = 2;
+    [Tooltip("一瓶生命药水恢复最大生命的比例：0.5 = 恢复 50%。")]
+    [Range(0.05f, 1f)] public float healthPotionHealFraction = 0.5f;
+    [Tooltip("每次开始任务时赠送的生命药水数量。")]
+    [Min(0)] public int startingHealthPotionCount = 3;
     [Min(1f)] public float manaPotionRestore = 40f;
     [Min(1f)] public float maxMana = 100f;
     [Min(1)] public int maxSupplyStack = 9;
@@ -40,7 +43,7 @@ public sealed class ProgressionTuning
     [Min(0.05f)] public float baseSniperCooldownSeconds = 1.4f;
     [Min(0.05f)] public float minSniperCooldownSeconds = 0.25f;
     [Min(1)] public int baseSniperPierce = 1;
-    [Min(0.1f)] public float sniperRange = 16f;
+    [Min(0.1f)] public float sniperRange = 32f;
 
     /// <summary>从当前等级升到下一级所需经验：base + (level - 1) * growth。</summary>
     public int ExperienceRequiredForLevel(int level)

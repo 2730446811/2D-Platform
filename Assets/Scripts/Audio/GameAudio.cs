@@ -53,6 +53,18 @@ public enum SfxId
     PlayerHurt4,
     SniperShot2,
     C4Warning,
+
+    // 第四批外部音效包：1~6 连杀、爆头/暴击、超连杀两段、下包提示。放在末尾，不改变已有枚举值。
+    KillStreak1,
+    KillStreak2,
+    KillStreak3,
+    KillStreak4,
+    KillStreak5,
+    KillStreak6,
+    KillHeadshot,
+    KillSuper1,
+    KillSuper2,
+    BombPlanted,
 }
 
 /// <summary>
@@ -63,11 +75,15 @@ public static class GameAudio
 {
     public static void PlaySfx(SfxId id, float volume = 1f, float pitch = 1f, float pan = 0f)
     {
-        if (GameAudioDirector.Instance == null)
-            GameAudioDirector.EnsureExists();
-
         GameAudioDirector director = GameAudioDirector.Instance;
         if (director != null)
             director.PlaySfx(id, volume, pitch, pan);
+    }
+
+    /// <summary>读取已加载音效的真实时长（秒），读不到时返回 0；用于让 UI 动效和音效对齐。</summary>
+    public static float GetSfxLength(SfxId id)
+    {
+        GameAudioDirector director = GameAudioDirector.Instance;
+        return director != null ? director.GetSfxLength(id) : 0f;
     }
 }

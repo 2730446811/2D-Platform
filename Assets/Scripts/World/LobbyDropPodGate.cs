@@ -21,6 +21,12 @@ public sealed class LobbyDropPodGate : MonoBehaviour
     [Header("倒计时界面（拖场景里的真实 UI 面板）")]
     [SerializeField] private SceneCountdownView countdownView;
 
+    [Header("未接任务提示（靠近出发点时触发旁边 HRY 的提示）")]
+    [Tooltip("LobbyNpcHry 上的 LobbyNpcDialogue；借用它的真实对话面板，不额外生成 UI。")]
+    [SerializeField] private LobbyNpcDialogue npcDialogue;
+    [Tooltip("未接任务时靠近出发点显示在 HRY 对话面板里的提示文字。")]
+    [SerializeField] private string departureHintText = "去接受下任务再出发吧。";
+
     private bool loading;
     private bool countingDown;
     private readonly HashSet<PlayerController> playersInZone = new HashSet<PlayerController>();
@@ -82,7 +88,11 @@ public sealed class LobbyDropPodGate : MonoBehaviour
 
     private void Update()
     {
-        if (loading) return;
+        if (loading)
+        {
+            HideDepartureHint();
+            return;
+        }
 
         // 必须先在大厅任务台接受任务，才允许读秒出发；避免没接任务进去后没有任何流程。
         QuestSession questSession = QuestSession.Instance;
@@ -90,8 +100,11 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         {
             if (countingDown)
                 CancelCountdown("尚未接受任务");
+            UpdateDepartureHint();
             return;
         }
+
+        HideDepartureHint();
 
         PlayerController[] allPlayers = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
         int aliveTotal = 0;
@@ -188,6 +201,51 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         Debug.Log("[LobbyDropPodGate] 读秒取消：" + reason + "。", this);
     }
 
+    /// <summary>只有本机的玩家站在出发点里，且没有开面板挡着时，才自动弹出旁边 HRY 的提示。</summary>
+    private void UpdateDepartureHint()
+    {
+        if (npcDialogue == null) return;
+
+        bool localPlayerInside = false;
+        if (!IsHintBlockedByPanel())
+        {
+            foreach (PlayerController player in playersInZone)
+            {
+                if (player == null || !player.gameObject.activeInHierarchy || player.IsDead) continue;
+                if (!IsLocalPlayer(player)) continue;
+                localPlayerInside = true;
+                break;
+            }
+        }
+
+        if (localPlayerInside)
+            npcDialogue.ShowDepartureHint(departureHintText);
+        else
+            npcDialogue.HideDepartureHint();
+    }
+
+    private void HideDepartureHint()
+    {
+        if (npcDialogue != null)
+            npcDialogue.HideDepartureHint();
+    }
+
+    private static bool IsLocalPlayer(PlayerController player)
+    {
+        NetworkPlayer networkPlayer = player.GetComponent<NetworkPlayer>();
+        return networkPlayer == null || !networkPlayer.IsSpawned || networkPlayer.IsOwner;
+    }
+
+    private static bool IsHintBlockedByPanel()
+    {
+        if (LobbyInvitePanel.IsAnyOpen || LobbyBoardHud.IsBoardOpen ||
+            SettingsPanelController.IsAnyOpen || SupplyHud.IsShopOpen ||
+            LobbyNpcDialogue.IsAnyDialogueOpen)
+            return true;
+
+        return SessionMenuController.Instance != null && SessionMenuController.Instance.IsOpen;
+    }
+
     private void OnDisable()
     {
         if (!loading)
@@ -197,6 +255,7 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         }
         playersInZone.Clear();
         if (countdownView != null) countdownView.Hide();
+        HideDepartureHint();
     }
 
     private void OnValidate()

@@ -170,9 +170,7 @@ public class EnemyBat : Enemy
 
     private float recoilUntil;        // 撞人回弹的截止时刻
     private int recoilDir;            // 回弹方向：+1 向右退，-1 向左退
-    private bool relentlessChase;     // 洞穴蝙蝠：不看视野、不放弃，始终追最近的活人
-    private float relentlessChaseSpeed;
-    private float nextRelentlessTargetTime;
+    private float chaseSpeedOverride; // 波次导演按需覆盖的追击速度；0 = 用预制体自身 chaseSpeed
     private bool globalAggroLock;     // 波次怪全局锁敌：不看视野、不脱战、不放弃
     private float nextGlobalAggroTargetTime;
     private float nextWingSoundTime;
@@ -212,7 +210,7 @@ public class EnemyBat : Enemy
     {
         // 撞完玩家正在后撤：这段时间完全不接管 AI，否则追击逻辑会立刻把它拉回玩家身上，
         // 表现就是「撞一下、抖一下」，看不出回弹。
-        if (Time.time < recoilUntil && !relentlessChase)
+        if (Time.time < recoilUntil)
         {
             MoveRecoil();
             return;
@@ -277,12 +275,6 @@ public class EnemyBat : Enemy
     // ═════════════════════════════ 感知 ═════════════════════════════
     private void UpdateSight()
     {
-        if (relentlessChase)
-        {
-            UpdateRelentlessSight();
-            return;
-        }
-
         if (globalAggroLock)
         {
             UpdateGlobalAggroLockSight();
@@ -362,38 +354,8 @@ public class EnemyBat : Enemy
     }
 
     /// <summary>
-    /// 洞穴持续追猎：不受视野、距离、障碍遮挡、放弃冷却影响，自动锁定最近的存活玩家。
-    /// 每 0.2 秒重选一次最近目标，多人时不会一直追一个已经跑远的人。
-    /// </summary>
-    private void UpdateRelentlessSight()
-    {
-        if (target == null || targetHealth == null || !EnemyTargeting.IsAlive(targetHealth) ||
-            Time.time >= nextRelentlessTargetTime)
-        {
-            nextRelentlessTargetTime = Time.time + 0.2f;
-            PlayerHealth nearest = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
-            if (nearest != null && nearest != targetHealth) SetTarget(nearest);
-        }
-
-        if (targetHealth != null && EnemyTargeting.IsAlive(targetHealth))
-        {
-            chasing = true;
-            lastSeenTime = Time.time;
-            chaseCooldownUntil = 0f;
-            chaseProgressTime = Time.time;
-            lastChaseDistance = float.MaxValue;
-            provokedUntil = Time.time + 9999f;
-        }
-        else
-        {
-            chasing = false;
-            lastSeenTime = -999f;
-        }
-    }
-
-    /// <summary>
-    /// 波次怪全局强行锁敌：不受视野、距离、遮挡、脱战和放弃冷却影响，
-    /// 始终追最近的存活玩家。和洞穴“持续追猎”共用脱战豁免，但保留普通蝙蝠的移速与撞人回弹。
+    /// 波次怪全局锁敌：不受视野、距离、遮挡、脱战和放弃冷却影响，
+    /// 始终追最近的存活玩家；保留普通蝙蝠的移速与撞人回弹。
     /// </summary>
     private void UpdateGlobalAggroLockSight()
     {
@@ -488,29 +450,12 @@ public class EnemyBat : Enemy
         lastChaseDistance = float.MaxValue;
     }
 
-    /// <summary>生成后立即锁定最近的存活玩家（洞穴开局索敌用）。</summary>
-    public void ForceAggro()
-    {
-        provokedUntil = Time.time + 9999f;
-        chaseCooldownUntil = 0f;
-        lastSeenTime = Time.time;
-        chaseProgressTime = Time.time;
-        lastChaseDistance = float.MaxValue;
-        PlayerHealth nearest = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
-        if (nearest != null) SetTarget(nearest);
-        chasing = targetHealth != null && EnemyTargeting.IsAlive(targetHealth);
-    }
-
     /// <summary>
-    /// 洞穴蝙蝠专用：设置持续追猎速度，并启用无视视野/距离的永久追击。
-    /// speed ≤ 0 时恢复普通蝙蝠 AI。
+    /// 波次导演按需覆盖追击速度（不改索敌逻辑）：大于 0 时覆盖，0 表示恢复使用预制体自身 chaseSpeed。
     /// </summary>
-    public void SetRelentlessChase(float speed)
+    public void SetChaseSpeedOverride(float speed)
     {
-        relentlessChase = speed > 0f;
-        relentlessChaseSpeed = Mathf.Max(0.1f, speed);
-        nextRelentlessTargetTime = 0f;
-        if (relentlessChase) ForceAggro();
+        chaseSpeedOverride = Mathf.Max(0f, speed);
     }
 
     public override void SetGlobalAggroLock(bool enabled)
@@ -693,8 +638,8 @@ public class EnemyBat : Enemy
 
         Vector2 to = targetPoint - Center;
         float dist = to.magnitude;
-        float pursuitSpeed = relentlessChase ? Mathf.Max(relentlessChaseSpeed, chaseSpeed) : chaseSpeed;
-        bool neverGivesUp = relentlessChase || globalAggroLock;
+        float pursuitSpeed = chaseSpeedOverride > 0f ? chaseSpeedOverride : chaseSpeed;
+        bool neverGivesUp = globalAggroLock;
 
         // 追了这么久还没靠近，通常是被墙/平台隔开。先放弃一小会儿，
         // 不要贴着障碍物永远原地抖动。

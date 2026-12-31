@@ -32,11 +32,12 @@ public static class ProfileCatalog
 {
     public static readonly BaseStatDefinition[] BaseStats =
     {
-        new BaseStatDefinition("体魄", "最大生命 +1", 5, 15, 10, 1),
-        new BaseStatDefinition("锋刃", "近战与狙击伤害 +1", 5, 20, 15, 1),
-        new BaseStatDefinition("灵泉", "最大法力 +20", 5, 15, 10, 20),
-        new BaseStatDefinition("回响", "每秒法力恢复 +1", 5, 20, 15, 1),
-        new BaseStatDefinition("疾步", "移动速度 +5%", 5, 20, 10, 5),
+        new BaseStatDefinition("体魄", "最大生命 +1", 10, 15, 10, 1),
+        new BaseStatDefinition("锋刃", "近战与狙击伤害 +1", 10, 20, 15, 1),
+        new BaseStatDefinition("灵泉", "最大法力 +20", 10, 15, 10, 20),
+        new BaseStatDefinition("回响", "每秒法力恢复 +1", 10, 20, 15, 1),
+        new BaseStatDefinition("疾步", "移动速度 +5%", 10, 20, 10, 5),
+        new BaseStatDefinition("暴击", "暴击率 +2%", 10, 25, 20, 2),
     };
 
     public static BaseStatDefinition GetStat(int index)

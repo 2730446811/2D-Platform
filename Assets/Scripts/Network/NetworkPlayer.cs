@@ -138,7 +138,16 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
     public void ServerApplyDamage(int amount, Vector2 from, bool popUp)
     {
         if (!IsServer || !IsSpawned || health == null) return;
+        if (health.IsDead || health.IsInvincible) return;
+
+        // 传说“华尔兹”：先于一切扣血判定，完全免疫这一次伤害并消耗层数。
+        if (ServerTryConsumeWaltzDodge()) return;
+
+        // 史诗“复活甲”：这次伤害本来会致死时，免死 + 回血 + 3 秒无敌，每次任务仅一次。
+        if (ServerTryPreventFatalDamage(amount, out _)) return;
+
         if (!health.ServerApplyDamage(amount, popUp)) return;
+        ServerMarkDamaged();
 
         HealthAppliedRpc(health.CurrentHp, popUp, health.IsDead);
     }
@@ -182,7 +191,7 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
 
         health.ServerReviveFull();
         RevivedRpc();
-        ServerResetRunSupplies();
+        ServerResetRunSupplies(0);
     }
 
     [Rpc(SendTo.NotServer)]
@@ -364,11 +373,12 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         if (!IsSpawned || health == null)
             return;
 
-        // 服务器要推进倒地的救援进度；房主自己的 Owner 逻辑仍在下面。
+        // 服务器要推进倒地的救援进度和升级回血；房主自己的 Owner 逻辑仍在下面。
         if (IsServer)
         {
             TickSuppliesServer(Time.deltaTime);
             TickProfileRegenServer(Time.deltaTime);
+            TickUpgradeEffectsServer(Time.deltaTime);
         }
 
         TickReviveInputOwner();

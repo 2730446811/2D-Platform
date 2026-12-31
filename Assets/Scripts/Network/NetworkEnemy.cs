@@ -2,6 +2,14 @@ using Unity.Netcode;
 using Unity.Netcode.Components;
 using UnityEngine;
 
+/// <summary>服务器记录最后一击来自哪类武器；升级击杀触发只认这里，不信任客户端口头传值。</summary>
+public enum DamageSource
+{
+    Other,
+    Melee,
+    Sniper,
+}
+
 /// <summary>
 /// 联机敌人外壳：房主运行 EnemySlime/EnemyBat 的 AI、受击与死亡；
 /// 客户端关掉本地 Enemy 逻辑，只接收 NetworkTransform、NetworkAnimator 和朝向。
@@ -19,6 +27,9 @@ public sealed class NetworkEnemy : NetworkBehaviour
     // 最后一刀（最后一次造成伤害）来自哪个客户端，用来把掉落只发给击杀者。
     // MaxValue 表示还没人打过它；Co-op 里不做防作弊校验，房主信任客户端请求的伤害。
     private ulong lastAttackerClientId = ulong.MaxValue;
+    private bool lastDamageCritical;
+    private DamageSource lastDamageSource = DamageSource.Other;
+    private bool deathFeedbackDelivered;
     private float remoteFlashUntil;
     private bool warnedClientEnemyEnabled;
 
@@ -40,12 +51,22 @@ public sealed class NetworkEnemy : NetworkBehaviour
     {
         base.OnNetworkSpawn();
 
+        if (enemy != null)
+        {
+            enemy.Died -= HandleEnemyDied;
+            enemy.Died += HandleEnemyDied;
+        }
+
         facingLeft.OnValueChanged += HandleFacingChanged;
 
         if (IsServer)
         {
             // 房主照常跑完整 AI 和接触判定；Enemy 碰到玩家后通过 NetworkPlayer
             // 把这次命中发给被撞的 Owner 本机结算（见 Enemy.TryContactDamage）。
+            deathFeedbackDelivered = false;
+            lastDamageCritical = false;
+            lastDamageSource = DamageSource.Other;
+            lastAttackerClientId = ulong.MaxValue;
             facingLeft.Value = visual != null && visual.flipX;
             return;
         }
@@ -65,6 +86,8 @@ public sealed class NetworkEnemy : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
+        if (enemy != null)
+            enemy.Died -= HandleEnemyDied;
         facingLeft.OnValueChanged -= HandleFacingChanged;
         remoteFlashUntil = 0f;
         base.OnNetworkDespawn();
@@ -130,33 +153,20 @@ public sealed class NetworkEnemy : NetworkBehaviour
     }
 
     /// <summary>
-    /// 客户端的玩家攻击调用这里。伤害、硬直、击退都由房主在权威敌人身上执行，
-    /// 死亡也由房主原生 Enemy.Die/EnemyLoot 流程触发，NetworkObject 销毁会同步到所有客户端。
-    /// 用 RpcParams 取真实发送者，掉落只发给挥出最后一刀的客户端。
+    /// 房主唯一的伤害入口。房主自己攻击时直接调用；客户端近战/狙击先经 NetworkPlayer 的服务器 RPC，
+    /// 由服务器自己计算伤害、暴击和升级加成后再调用这里。返回 true 表示这次伤害确实结算到了活着的敌人。
     /// </summary>
-    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    public void RequestDamageRpc(int amount, Vector2 from, Vector2 knockImpulse, RpcParams rpcParams = default)
-    {
-        if (!IsServer || !IsSpawned)
-            return;
-
-        // 升级后的近战伤害仍然不大，但客户端请求不该能一次填一个任意大数。
-        // 这里是 P1 的基础防误用/防作弊夹紧；真正的武器伤害上限仍由服务器自己的数据决定。
-        if (amount <= 0) return;
-        int safeAmount = Mathf.Min(amount, 99);
-        ApplyAuthoritativeDamage(safeAmount, from, knockImpulse, rpcParams.Receive.SenderClientId);
-    }
-
-    /// <summary>
-    /// 房主唯一的伤害入口。房主自己攻击时直接调用（传 LocalClientId），客户端经 RequestDamageRpc 进来。
-    /// </summary>
-    public void ApplyAuthoritativeDamage(int amount, Vector2 from, Vector2 knockImpulse, ulong attackerClientId)
+    public bool ApplyAuthoritativeDamage(int amount, Vector2 from, Vector2 knockImpulse, ulong attackerClientId,
+        bool criticalHit = false, DamageSource source = DamageSource.Other)
     {
         if (!IsServer || !IsSpawned || enemy == null || enemy.IsDead)
-            return;
+            return false;
 
+        int safeAmount = Mathf.Max(1, amount);
         lastAttackerClientId = attackerClientId;
-        enemy.TakeDamage(amount, from);
+        lastDamageCritical = criticalHit;
+        lastDamageSource = source;
+        enemy.TakeDamage(safeAmount, from);
 
         if (!enemy.IsDead && body != null && body.bodyType == RigidbodyType2D.Dynamic &&
             knockImpulse.sqrMagnitude > 0.0001f)
@@ -166,6 +176,7 @@ public sealed class NetworkEnemy : NetworkBehaviour
 
         // 广播给所有客户端（除了房主自己）：补受击闪色、血效、血量变化事件。
         PlayHitFeedbackRpc(enemy.CurrentHp, from, enemy.IsDead);
+        return true;
     }
 
     [Rpc(SendTo.NotServer)]
@@ -175,6 +186,61 @@ public sealed class NetworkEnemy : NetworkBehaviour
 
         enemy.ApplyRemoteHitFeedback(remainingHp, from, killed);
         remoteFlashUntil = killed ? 0f : Time.time + Mathf.Max(0f, enemy.flashTime);
+    }
+
+    // ─────────────────────────── 击杀图标 / 连杀音效 ───────────────────────────
+    private void HandleEnemyDied(Enemy who)
+    {
+        if (!IsServer || !IsSpawned || deathFeedbackDelivered)
+            return;
+        deathFeedbackDelivered = true;
+
+        if (lastAttackerClientId == ulong.MaxValue)
+            return;
+
+        // 先结算击杀者的升级触发（回血、越战越勇、跨武器 Buff、华尔兹），再播击杀表现。
+        // 爆头/暴击图标只认真实暴击；高度爆头但没暴击的击杀不再触发特殊图标和音效。
+        NotifyAttackerKillServer(lastAttackerClientId, lastDamageSource, lastDamageCritical);
+        DeliverKillFeedback(lastAttackerClientId, lastDamageCritical);
+    }
+
+    private static void NotifyAttackerKillServer(ulong attackerClientId, DamageSource source, bool criticalHit)
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager == null || !manager.IsServer)
+            return;
+
+        NetworkObject playerObject = null;
+        if (manager.ConnectedClients.TryGetValue(attackerClientId, out NetworkClient client) && client != null)
+            playerObject = client.PlayerObject;
+        if (playerObject == null && manager.LocalClient != null && manager.LocalClient.ClientId == attackerClientId)
+            playerObject = manager.LocalClient.PlayerObject;
+
+        NetworkPlayer player = playerObject != null ? playerObject.GetComponent<NetworkPlayer>() : null;
+        if (player != null)
+            player.ServerHandleEnemyKilled(source, criticalHit);
+    }
+
+    private void DeliverKillFeedback(ulong attackerClientId, bool criticalHit)
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager == null)
+            return;
+
+        if (attackerClientId == manager.LocalClientId)
+        {
+            KillFeedPopup.NotifyLocalKill(criticalHit);
+            return;
+        }
+
+        if (manager.IsServer && manager.ConnectedClients.ContainsKey(attackerClientId))
+            KillFeedbackRpc(criticalHit, RpcTarget.Single(attackerClientId, RpcTargetUse.Temp));
+    }
+
+    [Rpc(SendTo.SpecifiedInParams)]
+    private void KillFeedbackRpc(bool criticalHit, RpcParams rpcParams = default)
+    {
+        KillFeedPopup.NotifyLocalKill(criticalHit);
     }
 
     /// <summary>

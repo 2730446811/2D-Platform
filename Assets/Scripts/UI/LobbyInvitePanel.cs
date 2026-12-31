@@ -100,7 +100,8 @@ public class LobbyInvitePanel : MonoBehaviour
     {
         IsAnyOpen = true;
         BindListeners();
-        ShowSingleTab();
+        // 再次打开时按当前真实状态显示：已经开房/加入就停在多人页，未联机才显示单人页。
+        ShowCurrentMode();
     }
 
     private void OnDisable()
@@ -137,7 +138,62 @@ public class LobbyInvitePanel : MonoBehaviour
         if (!gameObject.activeSelf)
             gameObject.SetActive(true);
         else
-            ShowSingleTab();
+            ShowCurrentMode();
+    }
+
+    private void ShowCurrentMode()
+    {
+        LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
+        NetworkManager manager = NetworkManager.Singleton;
+        if (commands != null && commands.IsListening && manager != null && manager.IsListening)
+        {
+            ShowOnlineMode(manager.IsServer);
+            return;
+        }
+
+        ShowSingleTab();
+    }
+
+    private void ShowOnlineMode(bool isServer)
+    {
+        CancelProbe();
+        multiPlayerReady = false;
+        showingNetworkState = true;
+        networkWasListening = true;
+        lastNetworkPlayerCount = -1;
+        lastNetworkWasServer = false;
+
+        SetNetworkButtonsVisible(true);
+        SetMultiPagesVisible(true);
+        SetNetworkButtonsInteractable(false);
+        RestoreRoomInitialTexts();
+
+        if (bodyText != null)
+            bodyText.gameObject.SetActive(false);
+
+        ApplyTabVisual(false);
+        LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
+        ApplyNetworkStateText(isServer, commands != null ? commands.ConnectedClientCount : 0);
+        Debug.Log("[LobbyInvitePanel] 当前标签：多人（保持当前联机模式）。", this);
+    }
+
+    private void ApplyNetworkStateText(bool isServer, int count)
+    {
+        if (isServer)
+        {
+            SetHostText(
+                $"当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}\n\n" +
+                (count > 1 ? "其他玩家已加入。" : "等待其他玩家加入……") +
+                $"\n\n加入地址：{joinAddress}");
+            SetJoinText("当前作为房主运行，\n无需加入其他房间。");
+        }
+        else
+        {
+            SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
+            SetJoinText(count >= 1
+                ? $"已连接房主。\n当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}"
+                : "正在连接房主：\n" + joinAddress + "……");
+        }
     }
 
     public void Close()
@@ -310,6 +366,8 @@ public class LobbyInvitePanel : MonoBehaviour
         SetHostText("正在创建房间……");
         SetJoinText("当前作为房主运行，\n无需加入其他房间。");
         Debug.Log("[LobbyInvitePanel] 房主已启动，等待其他玩家加入。", this);
+        // 创建成功后收起面板，玩家才能看到任务台的交互提示并继续操作；再次打开会直接显示多人页。
+        Close();
     }
 
     /// <summary>按钮“加入”：作为客户端连接 Inspector 里 Join Address 的大厅。</summary>
@@ -338,6 +396,8 @@ public class LobbyInvitePanel : MonoBehaviour
         SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
         SetJoinText("正在连接房主：\n" + joinAddress + "……");
         Debug.Log("[LobbyInvitePanel] 正在连接房主：" + joinAddress + "。", this);
+        // 加入流程启动后同样收起面板，避免挡住任务台提示；再次打开会显示当前联机状态。
+        Close();
     }
 
     private void BeginShowingNetworkState()
@@ -377,22 +437,7 @@ public class LobbyInvitePanel : MonoBehaviour
 
             lastNetworkPlayerCount = count;
             lastNetworkWasServer = isServer;
-
-            if (isServer)
-            {
-                SetHostText(
-                    $"当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}\n\n" +
-                    (count > 1 ? "其他玩家已加入。" : "等待其他玩家加入……") +
-                    $"\n\n加入地址：{joinAddress}");
-                SetJoinText("当前作为房主运行，\n无需加入其他房间。");
-            }
-            else
-            {
-                SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
-                SetJoinText(count >= 1
-                    ? $"已连接房主。\n当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}"
-                    : "正在连接房主：\n" + joinAddress + "……");
-            }
+            ApplyNetworkStateText(isServer, count);
         }
         else if (networkWasListening)
         {

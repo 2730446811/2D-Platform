@@ -31,6 +31,13 @@ public sealed partial class NetworkPlayer
         data.healthPotionCount = healthPotionCount.Value;
         data.manaPotionCount = manaPotionCount.Value;
         data.mana = mana.Value;
+
+        // 升级系统的局内累计状态（越战越勇、复活甲是否已消耗、U 盘冷却剩余秒数）。
+        data.battleGrowthKills = Mathf.Max(0, battleGrowthKills);
+        data.battleGrowthBonusHp = Mathf.Clamp(battleGrowthBonusHp, 0, UpgradeCatalog.BattleGrowthMaxHp);
+        data.reviveArmorConsumed = reviveArmorConsumed;
+        data.usbCooldownRemaining = Mathf.Max(0f, usbNextReadyServerTime - Time.time);
+        data.legendaryGuaranteeUsed = legendaryGuaranteeUsed;
     }
 
     /// <summary>
@@ -42,9 +49,10 @@ public sealed partial class NetworkPlayer
         if (!IsServer || !IsSpawned || data == null) return false;
 
         int expectedStackCount = upgradeStacks.Count;
-        if (data.upgradeStacks == null || data.upgradeStacks.Length != expectedStackCount)
+        if (data.upgradeStacks == null || data.upgradeStacks.Length <= 0 ||
+            data.upgradeStacks.Length > expectedStackCount)
         {
-            Debug.LogWarning("[MissionSave] 升级层数数量与当前版本不一致，已拒绝读档。", this);
+            Debug.LogWarning("[MissionSave] 升级层数数组超出当前版本范围，已拒绝读档。", this);
             return false;
         }
 
@@ -54,12 +62,25 @@ public sealed partial class NetworkPlayer
             return false;
         }
 
+        bool hasLegendaryOffer = false;
         for (int i = 0; i < data.upgradeOffers.Length; i++)
         {
             int id = data.upgradeOffers[i];
-            if (id >= 0 && UpgradeCatalog.Find(id) == null)
+            UpgradeDefinition offerDef = id >= 0 ? UpgradeCatalog.Find(id) : null;
+            if (id >= 0 && offerDef == null)
             {
                 Debug.LogWarning("[MissionSave] 未知的升级选项 id=" + id + "，已拒绝读档。", this);
+                return false;
+            }
+            if (offerDef != null && offerDef.IsLegendary)
+                hasLegendaryOffer = true;
+        }
+
+        for (int i = 0; i < data.upgradeStacks.Length; i++)
+        {
+            if (data.upgradeStacks[i] < 0)
+            {
+                Debug.LogWarning("[MissionSave] 升级层数出现负数 id=" + i + "，已拒绝读档。", this);
                 return false;
             }
         }
@@ -70,19 +91,46 @@ public sealed partial class NetworkPlayer
 
         sharedLevel.Value = restoredLevel;
         sharedExperience.Value = restoredExperience;
+
+        // 旧存档的层数数组较短：缺失的新升级按 0 层；旧版无上限的层数按当前 MaxStacks 截断。
+        bool hasLegendaryStack = false;
         for (int i = 0; i < upgradeStacks.Count; i++)
-            upgradeStacks[i] = Mathf.Max(0, data.upgradeStacks[i]);
+        {
+            int restoredStacks = i < data.upgradeStacks.Length ? data.upgradeStacks[i] : 0;
+            UpgradeDefinition definition = UpgradeCatalog.Find(i);
+            if (definition != null)
+                restoredStacks = Mathf.Min(restoredStacks, definition.MaxStacks);
+            upgradeStacks[i] = Mathf.Max(0, restoredStacks);
+            if (definition != null && definition.IsLegendary && upgradeStacks[i] > 0)
+                hasLegendaryStack = true;
+        }
         sniperUnlocked.Value = data.sniperUnlocked;
         activeWeaponSlot.Value = restoredSlot;
 
-        upgradeOfferA.Value = data.upgradeOffers[0];
-        upgradeOfferB.Value = data.upgradeOffers[1];
-        upgradeOfferC.Value = data.upgradeOffers[2];
+        for (int i = 0; i < 3; i++)
+        {
+            int offerId = data.upgradeOffers[i];
+            UpgradeDefinition offerDefinition = offerId >= 0 ? UpgradeCatalog.Find(offerId) : null;
+            if (offerDefinition == null || GetUpgradeStacks(offerId) >= offerDefinition.MaxStacks)
+                offerId = -1;
+            if (i == 0) upgradeOfferA.Value = offerId;
+            else if (i == 1) upgradeOfferB.Value = offerId;
+            else upgradeOfferC.Value = offerId;
+        }
+
+        ResetTransientUpgradeRuntimeServer();
+        battleGrowthKills = Mathf.Max(0, data.battleGrowthKills);
+        battleGrowthBonusHp = Mathf.Clamp(data.battleGrowthBonusHp, 0, UpgradeCatalog.BattleGrowthMaxHp);
+        reviveArmorConsumed = data.reviveArmorConsumed;
+        usbNextReadyServerTime = Time.time + Mathf.Max(0f, data.usbCooldownRemaining);
+        // 旧存档没有该字段：如果旧档已经拿过/正在展示传说牌，就视为保底已用过，避免读档后再额外保底一次。
+        legendaryGuaranteeUsed = data.legendaryGuaranteeUsed || hasLegendaryStack || hasLegendaryOffer;
 
         RebuildProgressionBonuses();
         RebuildOfferCache();
         sniperCooldownRemaining = 0f;
         nextSniperShotServerTime = 0f;
+        ServerSyncTemporaryBuffMask();
 
         personalCoins.Value = Mathf.Max(0, data.personalCoins);
         healthPotionCount.Value = Mathf.Clamp(data.healthPotionCount, 0, MaxSupplyStack);

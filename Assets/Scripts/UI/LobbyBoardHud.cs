@@ -16,7 +16,7 @@ public sealed class LobbyBoardHud : MonoBehaviour
     [Serializable]
     public sealed class StatRow
     {
-        [Tooltip("对应 ProfileCatalog.BaseStats 的下标：0体魄/1锋刃/2灵泉/3回响/4疾步")]
+        [Tooltip("对应 ProfileCatalog.BaseStats 的下标：0体魄/1锋刃/2灵泉/3回响/4疾步/5暴击")]
         public int statIndex;
         [Tooltip("静态名称文本（场景里手写：生命值 / 伤害 / 速度）。代码不会覆盖它。")]
         public TMP_Text nameLevelText;
@@ -231,6 +231,8 @@ public sealed class LobbyBoardHud : MonoBehaviour
         }
 
         if (Time.timeScale <= 0f || SupplyHud.IsShopOpen || LegacySessionMenuOpen) return;
+        // 游戏模式面板打开（或刚在本帧关闭，避免同一次按键穿透）时不触发任务台。
+        if (LobbyInvitePanel.IsAnyOpen || LobbyInvitePanel.WasClosedThisFrame) return;
         if (localNetworkPlayer != null && localNetworkPlayer.IsDowned) return;
         if (!GameInput.Interact.WasPressedThisFrame()) return;
         if (!IsNearMissionBoard()) return;
@@ -378,7 +380,9 @@ public sealed class LobbyBoardHud : MonoBehaviour
                 for (int i = 0; i < questObjectives.Length; i++)
                 {
                     bool done = state.HasQuest && state.IsObjectiveDone((QuestObjective)i);
-                    builder.Append(done ? "☑ " : "☐ ").Append(questObjectives[i]).Append('\n');
+                    // 勾选标记必须用中文字体里存在的字形：SimHei 没有 ☐/☑，
+                    // 用 □/√ 既清晰又不会触发 TMP 缺字警告。
+                    builder.Append(done ? "√ " : "□ ").Append(questObjectives[i]).Append('\n');
                 }
             }
             questBodyText.text = builder.ToString().TrimEnd();

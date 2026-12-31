@@ -1,3 +1,4 @@
+using System;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -31,6 +32,18 @@ using UnityEngine.InputSystem;
 [DisallowMultipleComponent]
 public class InteractionManager : MonoBehaviour
 {
+    /// <summary>当前是否有对话/告示牌面板打开，供 ESC 设置面板做互斥判断。</summary>
+    public static bool IsAnyDialogOpen { get; private set; }
+    public static bool WasDialogClosedThisFrame => Time.frameCount == dialogClosedFrame;
+    private static int dialogClosedFrame = -1;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetDialogStatics()
+    {
+        IsAnyDialogOpen = false;
+        dialogClosedFrame = -1;
+    }
+
     // ───────────────────────────── ① 引用 ─────────────────────────────
     [Header("① 引用 Refs")]
     [Tooltip("HUD 里那个 [E] 提示（TMP）。管理器负责把它挪到可交互物头顶，不靠近时整块关掉")]
@@ -64,6 +77,7 @@ public class InteractionManager : MonoBehaviour
     private Interactable current;      // 此刻有提示的那个
     private string[] pages;            // 正在展示的内容
     private int pageIndex;
+    private Action dialogCompleted;    // 只有正常翻完最后一页才触发；ESC / 走远中途关闭不触发
     private bool dialogOpen;
     private bool lockApplied;          // 锁是「我加的」才由我解，别把别人的过场锁顺手开了
     private Canvas canvas;
@@ -95,6 +109,14 @@ public class InteractionManager : MonoBehaviour
 
     private void OnDisable()
     {
+        if (dialogOpen)
+        {
+            dialogOpen = false;
+            dialogCompleted = null;
+            IsAnyDialogOpen = false;
+            dialogClosedFrame = Time.frameCount;
+        }
+
         // 动作是全局共享的：这里不能 Disable / Dispose，否则一关 HUD 把玩家输入也一起关了。
         // 只收自己造成的那部分状态 —— 输入锁是「我加的」才由我解，
         // 不然玩家会永久不能动，而且这个状态没有任何报错，只能靠「人怎么不动了」去猜。
@@ -151,14 +173,15 @@ public class InteractionManager : MonoBehaviour
     // ═════════════════════════════ 每帧 ═════════════════════════════
     private void Update()
     {
-        // 大地图开着时暂停 F 交互 / 翻页，避免在地图下面触发对话或告示牌。
-        if (MissionMapUI.IsOpen) return;
+        // 大地图、背包或设置面板开着时暂停 F 交互 / 翻页，避免在面板下面触发对话或告示牌。
+        if (MissionMapUI.IsOpen || BagPanelController.IsOpen ||
+            SettingsPanelController.IsAnyOpen || SettingsPanelController.WasClosedThisFrame) return;
 
         if (dialogOpen)
         {
             // 面板开着时：ESC 立刻关；E 翻页，翻过最后一页也关；走远自动关。
             // 不换目标、不挪提示 —— 目标在眼皮底下被另一个抢走会很怪
-            if (cancelAction.WasPressedThisFrame() && !MissionMapUI.WasClosedThisFrame)
+            if (cancelAction.WasPressedThisFrame() && !MissionMapUI.WasClosedThisFrame && !BagPanelController.WasClosedThisFrame)
             {
                 GameAudio.PlaySfx(SfxId.UiCancel, 0.4f);
                 CloseDialog();
@@ -197,8 +220,8 @@ public class InteractionManager : MonoBehaviour
         {
             Interactable it = list[i];
 
-            // 被关掉的牌子（比如剧情里暂时不让人看）不该出提示
-            if (it == null || !it.isActiveAndEnabled || !it.InRange(pos)) continue;
+            // 被关掉的牌子、或当前任务阶段不允许交互的 NPC，不该出提示
+            if (it == null || !it.isActiveAndEnabled || !it.CanInteract || !it.InRange(pos)) continue;
 
             float sqr = it.SqrDistanceTo(pos);
             if (sqr < bestSqr)
@@ -280,8 +303,9 @@ public class InteractionManager : MonoBehaviour
     /// <summary>
     /// 由交互物调用：把一页一页的文字塞进面板并打开。
     /// 内容为空时只报一条警告、不开面板 —— 一块空面板比没有面板更难判断是哪一步错了。
+    /// onCompleted 只在玩家逐页翻完最后一页时触发；按 ESC 或走远中途关闭不会触发。
     /// </summary>
-    public void ShowPages(string[] content)
+    public void ShowPages(string[] content, Action onCompleted = null)
     {
         if (content == null || content.Length == 0)
         {
@@ -292,7 +316,9 @@ public class InteractionManager : MonoBehaviour
 
         pages = content;
         pageIndex = 0;
+        dialogCompleted = onCompleted;
         dialogOpen = true;
+        IsAnyDialogOpen = true;
 
         dialogPanel.SetActive(true);
         SetPromptVisible(false);
@@ -317,7 +343,9 @@ public class InteractionManager : MonoBehaviour
 
         if (pages == null || pageIndex >= pages.Length)
         {
+            Action onCompleted = dialogCompleted;
             CloseDialog();   // 翻过最后一页就关掉，不用再按一次专门的「关闭」
+            onCompleted?.Invoke();
             return;
         }
 
@@ -332,8 +360,11 @@ public class InteractionManager : MonoBehaviour
         if (!dialogOpen) return;
 
         dialogOpen = false;
+        IsAnyDialogOpen = false;
+        dialogClosedFrame = Time.frameCount;
         pages = null;
         pageIndex = 0;
+        dialogCompleted = null;
         dialogText.text = string.Empty;
         dialogPanel.SetActive(false);
 
@@ -349,7 +380,7 @@ public class InteractionManager : MonoBehaviour
     /// <summary>对话期间目标被删掉、被关掉，或者玩家走远了：面板要跟着关，不能留一块没人管的 UI。</summary>
     private bool TargetStillThere()
     {
-        if (current == null || !current.isActiveAndEnabled) return false;
+        if (current == null || !current.isActiveAndEnabled || !current.CanInteract) return false;
         if (player == null || player.IsDead) return false;
         return current.InRange(player.transform.position);
     }

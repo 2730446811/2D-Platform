@@ -4,7 +4,7 @@ using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
-/// 服务器权威的波次源。P1 只负责“3 波敌人怎么出现、何时算清完”。
+/// 服务器权威的波次源：负责一波/多波敌人怎么出现、何时算清完。
 /// 不修改相机、不生成 UI、不决定任务奖励；这些由后续接线和 HUD 订阅本组件公开的状态。
 /// </summary>
 [DisallowMultipleComponent]
@@ -35,7 +35,7 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         public EnemySpawnGroup[] groups = Array.Empty<EnemySpawnGroup>();
     }
 
-    [Header("A 区波次配置（服务器读取；每波至少一组有效敌人）")]
+    [Header("波次配置（服务器读取；每波至少一组有效敌人）")]
     [SerializeField] private WaveDefinition[] waves = Array.Empty<WaveDefinition>();
     [SerializeField] private Transform[] spawnPoints = Array.Empty<Transform>();
 
@@ -73,17 +73,15 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     [Range(1, 16)]
     [SerializeField] private int maxAliveEnemies = 12;
 
-    [Header("持续波次（任务一 B 区 / C 区洞穴用）")]
+    [Header("持续波次与索敌")]
     [Tooltip("开启后不会进入 Cleared；存活数低于上限时自动补下一批，只能由 StopAndClearServer 结束。")]
     [SerializeField] private bool loopForever;
     [Min(0f)]
     [SerializeField] private float loopRefillDelay = 0.2f;
-    [Tooltip("生成后立刻锁定最近的存活玩家；适合开局就索敌的洞穴怪。")]
-    [SerializeField] private bool aggroOnSpawn;
-    [Tooltip("大于 0 时只对蝙蝠生效：覆盖追击速度，并忽略视野/追击半径/丢失与放弃判定，持续追最近的存活玩家。")]
+    [Tooltip("大于 0 时只覆盖蝙蝠的追击速度，不改变索敌逻辑；索敌仍由全局锁敌决定。0 表示使用敌人预制体自身速度。")]
     [Min(0f)]
-    [SerializeField] private float relentlessBatChaseSpeed;
-    [Tooltip("默认开启：本波次生成的所有敌人永久强行锁定最近的存活玩家，不受视野、距离、遮挡、脱战和放弃判定影响。关闭后才回到普通索敌与上面的“生成后立刻锁定”规则。")]
+    [SerializeField] private float batChaseSpeedOverride;
+    [Tooltip("本波次生成的所有敌人永久锁定最近的存活玩家，不受视野、距离、遮挡、脱战和放弃判定影响。关闭后回到普通索敌。")]
     [SerializeField] private bool forceGlobalAggro = true;
 
     private readonly NetworkVariable<int> phase = new NetworkVariable<int>(
@@ -136,22 +134,27 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
 
     private void Reset()
     {
-        // 新拖入组件时的编辑器占位：3 波、合计 12 只；敌人预制体仍需手动拖。
+        // 新拖入组件时的编辑器占位：4 小波、合计 14 只；敌人预制体仍需手动拖。
         waves = new[]
         {
             new WaveDefinition
             {
-                label = "第 1 波",
+                label = "第 1 小波",
+                groups = new[] { new EnemySpawnGroup { count = 2 } },
+            },
+            new WaveDefinition
+            {
+                label = "第 2 小波",
                 groups = new[] { new EnemySpawnGroup { count = 3 } },
             },
             new WaveDefinition
             {
-                label = "第 2 波",
+                label = "第 3 小波",
                 groups = new[] { new EnemySpawnGroup { count = 4 } },
             },
             new WaveDefinition
             {
-                label = "第 3 波",
+                label = "第 4 小波",
                 groups = new[] { new EnemySpawnGroup { count = 5 } },
             },
         };
@@ -215,9 +218,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         nextSpawnPointIndex = 0;
         aliveEnemyCount.Value = 0;
         pendingSpawnCount.Value = 0;
-
-        if (MissionFlowDirector.Instance != null)
-            MissionFlowDirector.Instance.TrySetStageServer(MissionFlowStage.CombatA);
 
         StartWaveServer(0);
         return true;
@@ -322,20 +322,13 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
                     enemy.SetArenaClamp(containment);
                 if (forceGlobalAggro)
                 {
-                    // 全部波次（A 三波、B 循环波、C 两波与洞穴）统一走全局强行锁敌。
+                    // 所有波次统一走同一套全局锁敌，不再叠加第二种索敌开关。
                     enemy.SetGlobalAggroLock(true);
                 }
-                else if (aggroOnSpawn)
+                if (batChaseSpeedOverride > 0f)
                 {
-                    EnemySlime slime = enemy as EnemySlime;
-                    if (slime != null) slime.ForceAggro();
-                    EnemyBat batAggro = enemy as EnemyBat;
-                    if (batAggro != null) batAggro.ForceAggro();
-                }
-                if (relentlessBatChaseSpeed > 0f)
-                {
-                    EnemyBat relentlessBat = enemy as EnemyBat;
-                    if (relentlessBat != null) relentlessBat.SetRelentlessChase(relentlessBatChaseSpeed);
+                    EnemyBat overrideBat = enemy as EnemyBat;
+                    if (overrideBat != null) overrideBat.SetChaseSpeedOverride(batChaseSpeedOverride);
                 }
                 trackedAlive.Add(enemy);
                 aliveEnemyCount.Value = trackedAlive.Count;
@@ -422,6 +415,23 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     /// 服务器：任务流程要切场时立刻停掉持续波次，清掉本波次源生成的怪与待生成队列。
     /// 不发送任何奖励、不触发 SequenceCleared；可安全地在已停止状态下重复调用。
     /// </summary>
+    /// <summary>
+    /// 服务器：运行时调整本波次源的蝙蝠追击速度覆盖值（例如最终逃跑阶段把洞穴蝙蝠调到 6.1）。
+    /// 后续新生成的蝙蝠立即使用新值，已经在场的蝙蝠同步更新；只改速度，不改索敌与回弹逻辑。
+    /// </summary>
+    public void SetBatChaseSpeedOverrideServer(float speed)
+    {
+        if (!IsSpawned || !IsServer) return;
+
+        batChaseSpeedOverride = Mathf.Max(0f, speed);
+        foreach (Enemy enemy in trackedAlive)
+        {
+            if (enemy == null) continue;
+            EnemyBat bat = enemy as EnemyBat;
+            if (bat != null) bat.SetChaseSpeedOverride(batChaseSpeedOverride);
+        }
+    }
+
     public void StopAndClearServer()
     {
         if (!IsSpawned || !IsServer) return;
@@ -471,8 +481,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
             phase.Value = (int)WavePhase.Cleared;
             SequenceCleared?.Invoke();
             Debug.Log($"[Wave] all {WaveCount} waves cleared.", this);
-            if (MissionFlowDirector.Instance != null)
-                MissionFlowDirector.Instance.TrySetStageServer(MissionFlowStage.TravelToB);
             return;
         }
 

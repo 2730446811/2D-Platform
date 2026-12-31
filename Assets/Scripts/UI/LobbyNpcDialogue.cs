@@ -34,8 +34,12 @@ public sealed class LobbyNpcDialogue : MonoBehaviour
     [SerializeField] private float leaveDistance = 1.5f;
 
     private bool talking;
+    private bool departureHintShowing;
     private int pageIndex;
     private Transform talkingPlayer;
+
+    /// <summary>是否正在显示“未接任务靠近出发点”的被动提示（不是玩家按 F 打开的对话）。</summary>
+    public bool IsDepartureHintShowing => departureHintShowing;
 
     private void Awake()
     {
@@ -96,11 +100,45 @@ public sealed class LobbyNpcDialogue : MonoBehaviour
             return;
         }
 
+        // 被动提示由出发门控制显隐；没有提示时才把对话面板收起。
+        if (!departureHintShowing)
+            SetDialogueVisible(false);
+    }
+
+    /// <summary>
+    /// 出发门调用：玩家没接任务却靠近出发点时，借用 HRY 的对话面板显示一句被动提示。
+    /// 不进入 talking 状态，所以不会锁住 F 对话、E 翻页或任务台交互。
+    /// </summary>
+    public void ShowDepartureHint(string message)
+    {
+        if (talking || dialogueRoot == null) return;
+        if (string.IsNullOrEmpty(message)) message = "去接受下任务再出发吧。";
+
+        if (departureHintShowing && dialogueText != null && dialogueText.text == message)
+            return;
+
+        departureHintShowing = true;
+        if (dialogueText != null)
+            dialogueText.text = message;
+        SetDialogueVisible(true);
+    }
+
+    /// <summary>玩家离开出发点、接取任务或打开阻挡面板时收起被动提示；不会关掉正在进行的 F 对话。</summary>
+    public void HideDepartureHint()
+    {
+        if (!departureHintShowing) return;
+
+        departureHintShowing = false;
+        if (talking) return;
+
+        if (dialogueText != null)
+            dialogueText.text = string.Empty;
         SetDialogueVisible(false);
     }
 
     private void StartDialogue(Transform player)
     {
+        departureHintShowing = false;
         talking = true;
         talkingPlayer = player;
         pageIndex = 0;
@@ -143,6 +181,7 @@ public sealed class LobbyNpcDialogue : MonoBehaviour
     private void CloseDialogue()
     {
         talking = false;
+        departureHintShowing = false;
         talkingPlayer = null;
         pageIndex = 0;
         IsAnyDialogueOpen = false;

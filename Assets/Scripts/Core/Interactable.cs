@@ -34,6 +34,12 @@ public abstract class Interactable : MonoBehaviour
     // 场景里的可交互物只有几十个，Contains 的线性查找比维护字典省事，也不会因为漏删留下僵尸项
     private static readonly List<Interactable> all = new List<Interactable>(8);
 
+    /// <summary>
+    /// 当前是否允许显示交互提示并接受交互。
+    /// 默认一直可用；需要按任务阶段开放/关闭的交互物（例如清完波次才能对话的 NPC）覆盖它。
+    /// </summary>
+    public virtual bool CanInteract => true;
+
     /// <summary>所有启用中的可交互物。管理器每帧只从这里挑，不去扫全场景。</summary>
     public static IReadOnlyList<Interactable> All => all;
 

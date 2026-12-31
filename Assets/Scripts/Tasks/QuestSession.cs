@@ -16,6 +16,12 @@ public sealed class QuestSession : MonoBehaviour
 {
     public static QuestSession Instance { get; private set; }
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        Instance = null;
+    }
+
     private const string StateMessage = "Quest.State";
     private const string AcceptRequestMessage = "Quest.AcceptRequest";
 
@@ -40,6 +46,13 @@ public sealed class QuestSession : MonoBehaviour
 
     private void Awake()
     {
+        // 与 LobbyNetworkCommands 同步：重复场景里的 QuestSession 不能顶掉常驻实例。
+        if (Instance != null && Instance != this)
+        {
+            enabled = false;
+            return;
+        }
+
         Instance = this;
         manager = GetComponent<NetworkManager>();
     }

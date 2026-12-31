@@ -47,13 +47,6 @@ public static class CombatFeedback
             follow.AddShake(strength, duration);
     }
 
-    /// <summary>重落地：落地越快，震得越明显（普通落地不调用）。</summary>
-    public static void NotifyHardLanding(float impactSpeed)
-    {
-        float strength = Mathf.Lerp(0.18f, 0.38f, Mathf.InverseLerp(14.5f, 28f, impactSpeed));
-        Shake(strength, 0.16f);
-    }
-
     /// <summary>只有本地 Owner 在 PlayDamageFeedback 里调用。</summary>
     public static void NotifyPlayerDamaged()
     {

@@ -22,6 +22,13 @@ public sealed class MissionSaveData
     public int[] upgradeStacks = Array.Empty<int>();
     public int[] upgradeOffers = new[] { -1, -1, -1 };
 
+    // 升级系统的局内累计状态：旧存档没有这些字段时按 0 / false 处理。
+    public int battleGrowthKills;
+    public int battleGrowthBonusHp;
+    public bool reviveArmorConsumed;
+    public float usbCooldownRemaining;
+    public bool legendaryGuaranteeUsed;
+
     public int personalCoins;
     public int healthPotionCount;
     public int manaPotionCount;

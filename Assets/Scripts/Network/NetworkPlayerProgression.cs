@@ -5,14 +5,17 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// P1 的服务器权威进度：全队共享经验/等级、玩家各自三选一升级、1/2 武器槽与狙击枪。
-/// 升级定义在 UpgradeCatalog；这里只放“怎么发、怎么选、怎么把数值写回现有战斗组件”。
-/// UI 还没接：三选一界面以后读 CurrentUpgradeOfferIds 并调用 RequestUpgradeChoice；装备只负责进入 pending 状态。
+/// 服务器权威进度：全队共享经验/等级、玩家各自三选一升级、1/2 武器槽与狙击枪。
+/// 升级定义与结算公式在 UpgradeCatalog，实际战斗效果在 NetworkPlayerUpgrades 这个 partial 里；
+/// 这里只负责升级发放/选择、数值写回和狙击开火流程。
 /// </summary>
 public sealed partial class NetworkPlayer
 {
     [Header("升级调参（改 Player_Network 预制体；不要只改单个运行时实例）")]
     [SerializeField] private ProgressionTuning progressionTuning = new ProgressionTuning();
+
+    [Header("巴雷特世界表现（引用 Player_Network 预制体里预先摆好的子对象）")]
+    [SerializeField] private BarrettWeaponVisual barrettVisual;
 
     private ProgressionTuning Tuning
     {
@@ -59,8 +62,13 @@ public sealed partial class NetworkPlayer
     private float cachedBaseMoveSpeed = -1f;
     private float sniperCooldownRemaining;
     private float nextSniperShotServerTime;
+    private int cachedSniperObstacleMask;
+    private bool sniperObstacleMaskReady;
     private System.Random upgradeRandom;
     private int[] currentOfferIds = Array.Empty<int>();
+
+    private readonly List<Vector2> volleyTracerEnds = new List<Vector2>(4);
+    private readonly List<Vector2> volleyImpactPoints = new List<Vector2>(8);
 
     public event Action OnProgressionChanged;
     public event Action<int[]> OnUpgradeOfferChanged;
@@ -71,17 +79,23 @@ public sealed partial class NetworkPlayer
     public int ActiveWeaponSlot => activeWeaponSlot.Value;
     public bool SniperUnlocked => sniperUnlocked.Value;
     public bool IsSniperModeActive => activeWeaponSlot.Value == 2 && sniperUnlocked.Value;
-    public int MeleeDamageBonus => GetEffectTotal(UpgradeEffect.MeleeDamage) + profileAttackBonus.Value;
-    public int SniperDamage => Mathf.Max(1, Mathf.Max(1, Tuning.baseSniperDamage) + GetEffectTotal(UpgradeEffect.SniperDamage) + profileAttackBonus.Value);
-    public int SniperPierceCount => Mathf.Max(1, Mathf.Max(1, Tuning.baseSniperPierce) + GetEffectTotal(UpgradeEffect.SniperPierce));
-    public float SniperCooldownSeconds
-    {
-        get
-        {
-            float percent = Mathf.Clamp(GetEffectTotal(UpgradeEffect.SniperCooldown), 0f, 90f);
-            return Tuning.EffectiveSniperCooldown(percent);
-        }
-    }
+
+    /// <summary>近战平砍加成的固定伤害部分（不含百分比、暴击和临时印记），供非联机回退路径和 UI 使用。</summary>
+    public int MeleeDamageBonus => SumUpgradePrimaryInt(UpgradeEffect.FlatDamage) + profileAttackBonus.Value;
+
+    /// <summary>当前狙击单发非暴击伤害预估；服务器开火时按同一套公式逐发结算。</summary>
+    public int SniperDamage => ComputeSniperDamage(1f, false);
+
+    /// <summary>基础穿透 + 穿透弹加成：1 表示只命中第一个敌人，2 表示可多穿 1 个。</summary>
+    public int SniperPierceCount => Mathf.Max(1, Mathf.Max(1, Tuning.baseSniperPierce) +
+                                                SumUpgradePrimaryInt(UpgradeEffect.SniperPierce));
+
+    /// <summary>当前狙击冷却（含 2 秒临时 Buff 镜像）。客户端本地冷却和服务器校验使用同一公式。</summary>
+    public float SniperCooldownSeconds => ComputeCurrentSniperCooldownSeconds();
+
+    /// <summary>不含临时 Buff 的狙击基础冷却。</summary>
+    public float BaseSniperCooldownSeconds => ComputeBaseSniperCooldownSeconds();
+
     public float SniperRangeWorldUnits => Tuning.EffectiveSniperRange;
 
     public int[] CurrentUpgradeOfferIds => (int[])currentOfferIds.Clone();
@@ -199,6 +213,10 @@ public sealed partial class NetworkPlayer
             ApplyMoveSpeedBonus();
         }
 
+        // 客户端可能先收到层数再收到两个聚合加成变量；这里幂等重算一次，避免最大生命短暂不同步。
+        if (health != null)
+            health.ApplyMaxHealthBonus(maxHealthBonus.Value + profileMaxHealthBonus.Value);
+
         ApplyWeaponSlot(activeWeaponSlot.Value);
         OnProgressionChanged?.Invoke();
     }
@@ -223,6 +241,15 @@ public sealed partial class NetworkPlayer
 
     private void ApplyWeaponSlot(int slot)
     {
+        bool sniperActive = slot == 2 && sniperUnlocked.Value;
+        if (barrettVisual != null)
+        {
+            // 枪身是 Player_Network 预制体里的真实子对象（BarrettRig/Gun），这里只按装备状态显隐。
+            barrettVisual.SetEquipped(sniperActive);
+            if (!IsOwner || !sniperActive)
+                barrettVisual.HideAimLaser();
+        }
+
         if (attack == null) return;
         if (!IsOwner)
         {
@@ -230,19 +257,7 @@ public sealed partial class NetworkPlayer
             return;
         }
 
-        bool sniperActive = slot == 2 && sniperUnlocked.Value;
         attack.enabled = !sniperActive;
-    }
-
-    private int GetEffectTotal(UpgradeEffect effect)
-    {
-        int total = 0;
-        foreach (UpgradeDefinition definition in UpgradeCatalog.All)
-        {
-            if (definition.Effect != effect) continue;
-            total += GetUpgradeStacks(definition.Id) * definition.Amount;
-        }
-        return total;
     }
 
     private int CountPickedUpgrades()
@@ -280,11 +295,13 @@ public sealed partial class NetworkPlayer
         upgradeOfferC.Value = -1;
     }
 
+    /// <summary>把升级层数换算成同步给 PlayerHealth/PlayerController 的聚合加成（只在服务器调用）。</summary>
     private void RebuildProgressionBonuses()
     {
         if (!IsServer) return;
-        maxHealthBonus.Value = GetEffectTotal(UpgradeEffect.MaxHealth);
-        moveSpeedPercentBonus.Value = GetEffectTotal(UpgradeEffect.MoveSpeed);
+        int vitalityHp = SumUpgradePrimaryInt(UpgradeEffect.Vitality);
+        maxHealthBonus.Value = Mathf.Max(0, vitalityHp + battleGrowthBonusHp);
+        moveSpeedPercentBonus.Value = Mathf.Max(0, Mathf.RoundToInt(SumUpgradePrimary(UpgradeEffect.MoveSpeed)));
         ApplyDerivedProgressionStats();
     }
 
@@ -314,13 +331,13 @@ public sealed partial class NetworkPlayer
         sharedExperience.Value = 0;
         sniperUnlocked.Value = false;
         activeWeaponSlot.Value = 1;
-        maxHealthBonus.Value = 0;
-        moveSpeedPercentBonus.Value = 0;
         ClearUpgradeOffer();
         sniperCooldownRemaining = 0f; // Owner 的本地冷却会在换场景时自然结束；这里给小兜底
         nextSniperShotServerTime = 0f;
-                        ApplyDerivedProgressionStats();
-        ServerResetRunSupplies();
+
+        ResetUpgradeRuntimeStateServer();
+        RebuildProgressionBonuses();
+        ServerResetRunSupplies(StartingHealthPotionCount);
         OnProgressionChanged?.Invoke();
     }
 
@@ -377,18 +394,37 @@ public sealed partial class NetworkPlayer
         if (upgradeRandom == null)
             upgradeRandom = new System.Random();
 
+        bool useLegendaryGuarantee =
+            sharedLevel.Value >= UpgradeCatalog.LegendaryGuaranteeLevel && !legendaryGuaranteeUsed;
         int[] picks = UpgradeRoller.Roll(
             SnapshotUpgradeStacks(),
             sniperUnlocked.Value,
             CountPickedUpgrades(),
             3,
             upgradeRandom,
-            Tuning.EffectiveGuaranteedSniperLevelUps);
+            Tuning.EffectiveGuaranteedSniperLevelUps,
+            sharedLevel.Value,
+            useLegendaryGuarantee,
+            profileCritChancePercent.Value);
+
+        if (useLegendaryGuarantee && OfferContainsLegendary(picks))
+            legendaryGuaranteeUsed = true;
 
         upgradeOfferA.Value = picks.Length > 0 ? picks[0] : -1;
         upgradeOfferB.Value = picks.Length > 1 ? picks[1] : -1;
         upgradeOfferC.Value = picks.Length > 2 ? picks[2] : -1;
-        Debug.Log($"[Progression] player {OwnerClientId} offer [{string.Join(", ", picks)}] at Lv.{sharedLevel.Value}.", this);
+        Debug.Log($"[Progression] player {OwnerClientId} offer [{string.Join(", ", picks)}] at Lv.{sharedLevel.Value} (legendaryGuarantee={useLegendaryGuarantee}).", this);
+    }
+
+    private static bool OfferContainsLegendary(int[] picks)
+    {
+        if (picks == null) return false;
+        for (int i = 0; i < picks.Length; i++)
+        {
+            UpgradeDefinition definition = UpgradeCatalog.Find(picks[i]);
+            if (definition != null && definition.IsLegendary) return true;
+        }
+        return false;
     }
 
     private int[] SnapshotUpgradeStacks()
@@ -418,6 +454,7 @@ public sealed partial class NetworkPlayer
     private void ServerAcceptUpgradeChoice(int optionId, ulong senderClientId)
     {
         if (!IsServer || !IsSpawned || senderClientId != OwnerClientId) return;
+        if (!ServerHasActiveOffer() || GetUnpickedLevelUps() <= 0) return;
         if (optionId < 0 || Array.IndexOf(currentOfferIds, optionId) < 0) return;
 
         UpgradeDefinition definition = UpgradeCatalog.Find(optionId);
@@ -426,6 +463,8 @@ public sealed partial class NetworkPlayer
 
         if (definition.IsSniperUnlock)
             sniperUnlocked.Value = true;
+        if (definition.Id == UpgradeCatalog.IdReviveArmor)
+            reviveArmorConsumed = false;
 
         upgradeStacks[optionId] = GetUpgradeStacks(optionId) + 1;
         ClearUpgradeOffer();
@@ -454,12 +493,25 @@ public sealed partial class NetworkPlayer
     /// <summary>每帧只由本地 Owner 调；选枪/开狙击都在这里读取输入。</summary>
     private void TickCombatProgressionOwner()
     {
-        if (!IsSpawned || !IsOwner || health == null || controller == null) return;
+        if (!IsSpawned || !IsOwner || health == null || controller == null)
+        {
+            if (barrettVisual != null) barrettVisual.HideAimLaser();
+            return;
+        }
 
         if (sniperCooldownRemaining > 0f)
             sniperCooldownRemaining -= Time.deltaTime;
 
-        if (health.IsDead || controller.InputLocked) return;
+        if (health.IsDead || controller.InputLocked)
+        {
+            if (barrettVisual != null) barrettVisual.HideAimLaser();
+            return;
+        }
+        if (BagPanelController.IsOpen || SettingsPanelController.IsAnyOpen || SettingsPanelController.WasClosedThisFrame)
+        {
+            if (barrettVisual != null) barrettVisual.HideAimLaser();
+            return;
+        }
 
         InputAction weapon1 = GameInput.Weapon1;
         InputAction weapon2 = GameInput.Weapon2;
@@ -468,11 +520,43 @@ public sealed partial class NetworkPlayer
         if (weapon2 != null && weapon2.WasPressedThisFrame())
             RequestWeaponSlot(2);
 
-        if (activeWeaponSlot.Value != 2 || !sniperUnlocked.Value) return;
+        if (activeWeaponSlot.Value != 2 || !sniperUnlocked.Value)
+        {
+            if (barrettVisual != null) barrettVisual.HideAimLaser();
+            return;
+        }
+
+        // 只在真正装备巴雷特时显示辅助激光；地图/交互对话盖住画面时也收起。
+        if (barrettVisual != null)
+        {
+            if (!MissionMapUI.IsOpen && !InteractionManager.IsAnyDialogOpen)
+            {
+                Vector2 aimPoint = GetAimPointWorld();
+                barrettVisual.UpdateAimLaser(aimPoint, ResolveSniperHitMask(), SniperRangeWorldUnits);
+            }
+            else
+            {
+                barrettVisual.HideAimLaser();
+            }
+        }
+
         InputAction attackAction = GameInput.Attack;
         if (!SupplyHud.IsShopOpen && attackAction != null && attackAction.WasPressedThisFrame()
             && sniperCooldownRemaining <= 0f)
             TryFireSniper();
+    }
+
+    private LayerMask ResolveSniperHitMask()
+    {
+        // 近战 hitLayers 只勾了敌人层；狙击还要被地形挡住，所以额外并上 Ground/Wall/Platform。
+        // LayerMask.GetMask 不能在 MonoBehaviour 构造/静态初始化阶段调用，这里首次使用时缓存。
+        if (!sniperObstacleMaskReady)
+        {
+            cachedSniperObstacleMask = LayerMask.GetMask("Ground", "Wall", "Platform");
+            sniperObstacleMaskReady = true;
+        }
+        int baseMask = attack != null ? attack.hitLayers.value : ~0;
+        return new LayerMask { value = baseMask | cachedSniperObstacleMask };
     }
 
     private void RequestWeaponSlot(int slot)
@@ -528,13 +612,16 @@ public sealed partial class NetworkPlayer
         Vector2 aimPoint = GetAimPointWorld();
         if (float.IsNaN(aimPoint.x) || float.IsNaN(aimPoint.y)) return;
 
+        // 本地冷却必须在服务器消耗“闪避射击”Buff 之前算好，否则房主会把自己算慢。
+        float predictedCooldown = SniperCooldownSeconds;
+
         if (IsServer)
             ServerTryFireSniper(aimPoint, OwnerClientId);
         else
             FireSniperServerRpc(aimPoint);
 
         // 冷却提示先按本地按键走；服务器还会再检查一次，避免客户端改本地时间作弊。
-        sniperCooldownRemaining = SniperCooldownSeconds;
+        sniperCooldownRemaining = predictedCooldown;
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
@@ -549,79 +636,102 @@ public sealed partial class NetworkPlayer
         if (health == null || health.IsDead || !sniperUnlocked.Value || activeWeaponSlot.Value != 2) return;
         if (Time.time < nextSniperShotServerTime) return;
 
-        Vector2 origin = (Vector2)transform.position + new Vector2(0f, 0.35f);
+        Vector2 origin = barrettVisual != null
+            ? barrettVisual.ResolveMuzzleWorld(aimPoint)
+            : (Vector2)transform.position + new Vector2(aimPoint.x >= transform.position.x ? 0.78f : -0.78f, 0.36f);
         Vector2 direction = aimPoint - origin;
         if (direction.sqrMagnitude < 0.0001f) return;
         direction.Normalize();
 
-        nextSniperShotServerTime = Time.time + SniperCooldownSeconds;
+        // 冷却在消耗“闪避射击”之前算：这一发享受加速，然后 Buff 被消耗。
+        float cooldown = ComputeCurrentSniperCooldownSeconds();
+        if (IsUpgradeBuffActive(UpgradeBuffFlags.DodgeShot, dodgeShotBuffUntil))
+            dodgeShotBuffUntil = 0f;
+        nextSniperShotServerTime = Time.time + cooldown;
+
         float range = SniperRangeWorldUnits;
-        LayerMask mask = attack != null ? attack.hitLayers : (LayerMask)~0;
-        RaycastHit2D[] hits = Physics2D.RaycastAll(origin, direction, range, mask);
-        Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-
-        HashSet<NetworkEnemy> processed = new HashSet<NetworkEnemy>();
-        int hitCount = 0;
-        Vector2 endPoint = origin + direction * range;
-        foreach (RaycastHit2D hit in hits)
+        bool usbActive = TryResolveUsbTarget(origin, aimPoint, range, out Vector2 usbTargetCenter, out Vector2 usbDirection);
+        if (usbActive)
         {
-            Collider2D col = hit.collider;
-            if (col == null || col.transform.IsChildOf(transform)) continue;
-            if (col.isTrigger) continue;
-
-            NetworkEnemy target = col.GetComponentInParent<NetworkEnemy>();
-            if (target == null)
-            {
-                // 墙、地面、门等实体挡住子弹。触发区（金币、普通交互等）不挡。
-                endPoint = hit.point;
-                break;
-            }
-
-            if (target.IsDead)
-            {
-                endPoint = hit.point;
-                break;
-            }
-
-            if (!processed.Add(target)) continue;
-
-            Vector2 impulse = direction * 3f;
-            target.ApplyAuthoritativeDamage(SniperDamage, origin, impulse, senderClientId);
-            endPoint = hit.point;
-            hitCount++;
-            if (hitCount >= SniperPierceCount) break;
+            direction = usbDirection;
+            aimPoint = usbTargetCenter;
+            usbNextReadyServerTime = Time.time + UsbCooldownSeconds;
         }
 
-        SniperTracerRpc(origin, endPoint);
-        Debug.Log($"[Progression] player {OwnerClientId} sniper fired, targets={hitCount}.", this);
+        LayerMask mask = ResolveSniperHitMask();
+        int bulletCount = 1 + ExtraSniperBulletCount;
+        float extraBulletFactor = ExtraSniperBulletDamageFactor;
+        int totalHits = 0;
+        volleyTracerEnds.Clear();
+        volleyImpactPoints.Clear();
+
+        for (int bulletIndex = 0; bulletIndex < bulletCount; bulletIndex++)
+        {
+            float bulletFactor = bulletIndex == 0 ? 1f : extraBulletFactor;
+            RaycastHit2D[] hits = Physics2D.RaycastAll(origin, direction, range, mask);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+            HashSet<NetworkEnemy> processed = new HashSet<NetworkEnemy>();
+            int hitCount = 0;
+            Vector2 bulletEnd = origin + direction * range;
+
+            foreach (RaycastHit2D hit in hits)
+            {
+                Collider2D col = hit.collider;
+                if (col == null || col.transform.IsChildOf(transform)) continue;
+                if (col.isTrigger) continue;
+
+                NetworkEnemy target = col.GetComponentInParent<NetworkEnemy>();
+                if (target == null)
+                {
+                    // 普通狙击会被墙、地面、门挡住；U 盘强化弹无视地形，只找敌人。
+                    if (usbActive) continue;
+                    bulletEnd = hit.point;
+                    break;
+                }
+
+                // 已经死亡的敌人不再挡子弹，也不会再吃伤害。
+                if (target.IsDead) continue;
+                if (!processed.Add(target)) continue;
+
+                bool critical = ServerRollCritical();
+                int damage = ComputeSniperDamage(bulletFactor, critical);
+                bool applied = target.ApplyAuthoritativeDamage(
+                    damage, origin, direction * 3f, senderClientId, critical, DamageSource.Sniper);
+
+                bulletEnd = hit.point;
+                if (applied)
+                    volleyImpactPoints.Add(hit.point);
+                hitCount++;
+                totalHits++;
+                if (hitCount >= SniperPierceCount) break;
+            }
+
+            volleyTracerEnds.Add(bulletEnd);
+        }
+
+        SniperVolleyFeedbackRpc(origin, volleyTracerEnds.ToArray(), volleyImpactPoints.ToArray());
+        ServerSyncTemporaryBuffMask();
+        Debug.Log($"[Progression] player {OwnerClientId} sniper volley bullets={bulletCount} targets={totalHits} usb={usbActive} cooldown={cooldown:0.00}s.", this);
     }
 
     [Rpc(SendTo.Everyone)]
-    private void SniperTracerRpc(Vector2 from, Vector2 to)
+    private void SniperVolleyFeedbackRpc(Vector2 origin, Vector2[] tracerEnds, Vector2[] impactPoints)
     {
-        SpawnSniperTracerLocal(from, to);
+        if (tracerEnds != null && barrettVisual != null)
+        {
+            for (int i = 0; i < tracerEnds.Length; i++)
+                barrettVisual.PlayShot(origin, tracerEnds[i]);
+        }
+
         SfxId shotId = UnityEngine.Random.value < 0.5f ? SfxId.SniperShot : SfxId.SniperShot2;
         GameAudio.PlaySfx(shotId, 0.66f, UnityEngine.Random.Range(0.97f, 1.03f));
+        if (impactPoints != null && CombatFxPool.Instance != null)
+        {
+            for (int i = 0; i < impactPoints.Length; i++)
+                CombatFxPool.Instance.PlayHit(impactPoints[i]);
+        }
         if (IsOwner)
             CombatFeedback.NotifySniperShot();
-    }
-
-    private static void SpawnSniperTracerLocal(Vector2 from, Vector2 to)
-    {
-        GameObject lineGo = new GameObject("SniperTracer");
-        LineRenderer line = lineGo.AddComponent<LineRenderer>();
-        line.positionCount = 2;
-        line.useWorldSpace = true;
-        line.SetPosition(0, new Vector3(from.x, from.y, 0f));
-        line.SetPosition(1, new Vector3(to.x, to.y, 0f));
-        line.startWidth = 0.07f;
-        line.endWidth = 0.025f;
-        line.startColor = new Color(0.75f, 0.96f, 1f, 0.95f);
-        line.endColor = new Color(0.35f, 0.72f, 1f, 0.15f);
-        line.sortingOrder = 100;
-        Shader shader = Shader.Find("Sprites/Default");
-        if (shader != null)
-            line.material = new Material(shader);
-        UnityEngine.Object.Destroy(lineGo, 0.09f);
     }
 }

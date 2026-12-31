@@ -7,13 +7,13 @@ using UnityEngine.UI;
 /// <summary>
 /// 全局声音总管：跨场景常驻，负责 Resources 音频加载、菜单/大厅/任务 BGM、
 /// 环境音、音效池，以及把音量实时接到设置页的 Music/Sfx 滑条。
-/// 由 RuntimeInitializeOnLoadMethod 自动创建，不需要手工拖进场景。
+/// 场景里以真实预制体实例存在（Assets/Prefabs/Audio/GameAudio.prefab），
+/// 所有 AudioSource 子对象也预先摆在预制体里，由 Inspector 绑定。
 /// </summary>
 public sealed class GameAudioDirector : MonoBehaviour
 {
     public static GameAudioDirector Instance { get; private set; }
 
-    private const int SampleRate = 44100;
     private const int VoiceCount = 12;
     private const string MusicRoot = "Audio/BGM/";
     private const string AmbienceRoot = "Audio/Ambience/";
@@ -23,11 +23,13 @@ public sealed class GameAudioDirector : MonoBehaviour
     private const float CountdownLoopVolume = 0.58f;
     private const string CountdownLoopResourcePath = "Audio/Sfx/Cues/c4_countdown_fast";
 
-    private readonly AudioSource[] musicSources = new AudioSource[2];
+    [Header("音频源（由 GameAudio 预制体预先绑定）")]
+    [SerializeField] private AudioSource[] musicSources = new AudioSource[2];
+    [SerializeField] private AudioSource ambienceSource;
+    [SerializeField] private AudioSource countdownSource;
+    [SerializeField] private AudioSource[] sfxSources = new AudioSource[VoiceCount];
+
     private readonly float[] musicGains = new float[2];
-    private AudioSource ambienceSource;
-    private AudioSource countdownSource;
-    private readonly AudioSource[] sfxSources = new AudioSource[VoiceCount];
     private readonly float[] sfxVoiceScales = new float[VoiceCount];
     private int nextSfxVoice;
 
@@ -69,29 +71,6 @@ public sealed class GameAudioDirector : MonoBehaviour
     private float nextScanTime;
     private float nextButtonScanTime;
 
-    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-    private static void Bootstrap()
-    {
-        EnsureExists();
-    }
-
-    public static void EnsureExists()
-    {
-        if (Instance != null) return;
-
-        GameObject existing = GameObject.Find("[GameAudio]");
-        if (existing != null)
-        {
-            if (existing.GetComponent<GameAudioDirector>() == null)
-                existing.AddComponent<GameAudioDirector>();
-            return;
-        }
-
-        GameObject root = new GameObject("[GameAudio]");
-        DontDestroyOnLoad(root);
-        root.AddComponent<GameAudioDirector>();
-    }
-
     private void Awake()
     {
         if (Instance != null && Instance != this)
@@ -104,7 +83,7 @@ public sealed class GameAudioDirector : MonoBehaviour
         DontDestroyOnLoad(gameObject);
 
         GameSettingsRuntime.EnsureInitialized();
-        BuildSources();
+        ResolveSources();
         LoadSfxClips();
         SceneManager.sceneLoaded += HandleSceneLoaded;
         Debug.Log("[GameAudio] 常驻音频总管已就绪。");
@@ -112,6 +91,7 @@ public sealed class GameAudioDirector : MonoBehaviour
 
     private void Start()
     {
+        if (Instance != this) return;
         HandleSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
     }
 
@@ -124,31 +104,53 @@ public sealed class GameAudioDirector : MonoBehaviour
         }
     }
 
-    private void BuildSources()
+    /// <summary>
+    /// 读取预制体里预先摆好的 AudioSource；Inspector 引用丢失时按固定子对象名兜底查找，
+    /// 绝不在这里新建对象。
+    /// </summary>
+    private void ResolveSources()
     {
+        if (musicSources == null || musicSources.Length != 2)
+            musicSources = new AudioSource[2];
         for (int i = 0; i < musicSources.Length; i++)
-            musicSources[i] = CreateSource("Music" + (i + 1), true);
+            if (musicSources[i] == null) musicSources[i] = FindChildSource("Music" + (i + 1));
 
-        ambienceSource = CreateSource("Ambience", true);
-        ambienceSource.volume = 0f;
+        if (ambienceSource == null) ambienceSource = FindChildSource("Ambience");
+        if (countdownSource == null) countdownSource = FindChildSource("C4CountdownLoop");
 
-        countdownSource = CreateSource("C4CountdownLoop", true);
-
+        if (sfxSources == null || sfxSources.Length != VoiceCount)
+            sfxSources = new AudioSource[VoiceCount];
         for (int i = 0; i < sfxSources.Length; i++)
-            sfxSources[i] = CreateSource("Sfx" + (i + 1), false);
+            if (sfxSources[i] == null) sfxSources[i] = FindChildSource("Sfx" + (i + 1));
+
+        for (int i = 0; i < musicSources.Length; i++)
+            ConfigureSource(musicSources[i], true);
+        ConfigureSource(ambienceSource, true);
+        ConfigureSource(countdownSource, true);
+        for (int i = 0; i < sfxSources.Length; i++)
+            ConfigureSource(sfxSources[i], false);
+
+        if (musicSources[0] == null || musicSources[1] == null || ambienceSource == null || countdownSource == null)
+            Debug.LogError("[GameAudio] GameAudio 预制体缺少 Music1/Music2/Ambience/C4CountdownLoop 音频源子对象。", this);
+        for (int i = 0; i < sfxSources.Length; i++)
+            if (sfxSources[i] == null)
+                Debug.LogError("[GameAudio] GameAudio 预制体缺少 Sfx" + (i + 1) + " 音频源子对象。", this);
     }
 
-    private AudioSource CreateSource(string childName, bool loop)
+    private AudioSource FindChildSource(string childName)
     {
-        GameObject child = new GameObject(childName);
-        child.transform.SetParent(transform, false);
-        AudioSource source = child.AddComponent<AudioSource>();
+        Transform child = transform.Find(childName);
+        return child != null ? child.GetComponent<AudioSource>() : null;
+    }
+
+    private static void ConfigureSource(AudioSource source, bool loop)
+    {
+        if (source == null) return;
         source.playOnAwake = false;
         source.loop = loop;
         source.spatialBlend = 0f;
         source.volume = 0f;
         source.ignoreListenerPause = true;
-        return source;
     }
 
     private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -242,6 +244,7 @@ public sealed class GameAudioDirector : MonoBehaviour
 
         int nextIndex = activeMusicIndex == 0 ? 1 : 0;
         AudioSource source = musicSources[nextIndex];
+        if (source == null) return;
         source.Stop();
         source.clip = clip;
         source.loop = true;
@@ -266,6 +269,12 @@ public sealed class GameAudioDirector : MonoBehaviour
 
         AudioClip clip = LoadAmbienceClip(key);
         if (clip == null)
+        {
+            ambienceTargetGain = 0f;
+            return;
+        }
+
+        if (ambienceSource == null)
         {
             ambienceTargetGain = 0f;
             return;
@@ -438,7 +447,7 @@ public sealed class GameAudioDirector : MonoBehaviour
         if (next == MissionOneFlow.MissionStage.EnteringC)
             PlaySfx(SfxId.DoorTransition, 0.55f);
         else if (next == MissionOneFlow.MissionStage.EscapeRun)
-            PlaySfx(SfxId.C4Warning, 0.8f);
+            PlaySfx(SfxId.BombPlanted, 0.85f);
         else if (next == MissionOneFlow.MissionStage.EndingTeleport)
         {
             PlaySfx(SfxId.Explosion, 0.9f);
@@ -496,6 +505,15 @@ public sealed class GameAudioDirector : MonoBehaviour
     // 音效
     // ---------------------------------------------------------------------
 
+    public float GetSfxLength(SfxId id)
+    {
+        int index = (int)id;
+        if (index < 0 || index >= sfxClips.Length)
+            return 0f;
+        AudioClip clip = sfxClips[index];
+        return clip != null ? Mathf.Max(0f, clip.length) : 0f;
+    }
+
     public void PlaySfx(SfxId id, float volume = 1f, float pitch = 1f, float pan = 0f)
     {
         int index = (int)id;
@@ -509,7 +527,9 @@ public sealed class GameAudioDirector : MonoBehaviour
         nextAllowedSfxTime[index] = now + 0.02f;
 
         int voice = FindFreeVoice();
+        if (voice < 0) return;
         AudioSource source = sfxSources[voice];
+        if (source == null) return;
         source.Stop();
         source.clip = clip;
         source.pitch = Mathf.Clamp(pitch, 0.55f, 1.8f);
@@ -521,13 +541,15 @@ public sealed class GameAudioDirector : MonoBehaviour
 
     private int FindFreeVoice()
     {
+        if (sfxSources == null || sfxSources.Length == 0) return -1;
+
         for (int i = 0; i < sfxSources.Length; i++)
         {
-            if (!sfxSources[i].isPlaying)
+            if (sfxSources[i] != null && !sfxSources[i].isPlaying)
                 return i;
         }
 
-        nextSfxVoice = (nextSfxVoice + 1) % VoiceCount;
+        nextSfxVoice = (nextSfxVoice + 1) % sfxSources.Length;
         return nextSfxVoice;
     }
 
@@ -578,20 +600,6 @@ public sealed class GameAudioDirector : MonoBehaviour
             if (!string.IsNullOrEmpty(path))
                 sfxClips[(int)id] = Resources.Load<AudioClip>(path);
         }
-
-        // 外部音频优先；只有在 Resources 里找不到对应文件时才用程序音频兜底。
-        if (sfxClips[(int)SfxId.SniperShot] == null)
-            sfxClips[(int)SfxId.SniperShot] = BuildSniperShot();
-        if (sfxClips[(int)SfxId.WaveStart] == null)
-            sfxClips[(int)SfxId.WaveStart] = BuildWaveStart();
-        if (sfxClips[(int)SfxId.WaveClear] == null)
-            sfxClips[(int)SfxId.WaveClear] = BuildWaveClear();
-        if (sfxClips[(int)SfxId.CountdownTick] == null)
-            sfxClips[(int)SfxId.CountdownTick] = BuildCountdownTick();
-        if (sfxClips[(int)SfxId.Explosion] == null)
-            sfxClips[(int)SfxId.Explosion] = BuildExplosion();
-        if (sfxClips[(int)SfxId.EndingChime] == null)
-            sfxClips[(int)SfxId.EndingChime] = BuildEndingChime();
 
         // 只检查真实存在的枚举值，跳过 21 号这种已移除的空号
         foreach (SfxId id in System.Enum.GetValues(typeof(SfxId)))
@@ -650,111 +658,18 @@ public sealed class GameAudioDirector : MonoBehaviour
             case SfxId.ExperiencePickup1: return "Audio/Sfx/Cues/xp_pickup_01";
             case SfxId.ExperiencePickup2: return "Audio/Sfx/Cues/xp_pickup_02";
 
+            case SfxId.KillStreak1: return "Audio/Sfx/Cues/kill_streak_01";
+            case SfxId.KillStreak2: return "Audio/Sfx/Cues/kill_streak_02";
+            case SfxId.KillStreak3: return "Audio/Sfx/Cues/kill_streak_03";
+            case SfxId.KillStreak4: return "Audio/Sfx/Cues/kill_streak_04";
+            case SfxId.KillStreak5: return "Audio/Sfx/Cues/kill_streak_05";
+            case SfxId.KillStreak6: return "Audio/Sfx/Cues/kill_streak_06";
+            case SfxId.KillHeadshot: return "Audio/Sfx/Cues/kill_headshot";
+            case SfxId.KillSuper1: return "Audio/Sfx/Cues/kill_super_01";
+            case SfxId.KillSuper2: return "Audio/Sfx/Cues/kill_super_02";
+            case SfxId.BombPlanted: return "Audio/Sfx/Cues/bomb_planted";
+
             default: return null;
         }
-    }
-
-    private static AudioClip MakeClip(string clipName, float seconds, System.Func<float, float> sample)
-    {
-        int samples = Mathf.Max(1, Mathf.CeilToInt(seconds * SampleRate));
-        float[] data = new float[samples];
-        float peak = 0.0001f;
-        for (int i = 0; i < samples; i++)
-        {
-            float t = i / (float)SampleRate;
-            data[i] = sample(t);
-            float abs = Mathf.Abs(data[i]);
-            if (abs > peak) peak = abs;
-        }
-
-        float scale = 0.92f / peak;
-        for (int i = 0; i < samples; i++)
-            data[i] *= scale;
-
-        AudioClip clip = AudioClip.Create(clipName, samples, 1, SampleRate, false);
-        clip.SetData(data, 0);
-        return clip;
-    }
-
-    private static float Envelope(float t, float attack, float decay)
-    {
-        return Mathf.Min(1f, t / Mathf.Max(0.0001f, attack)) * Mathf.Exp(-t * decay);
-    }
-
-    private static AudioClip BuildCountdownTick()
-    {
-        return MakeClip("CountdownTick", 0.13f, t =>
-            Mathf.Sin(2f * Mathf.PI * 1320f * t) * Envelope(t, 0.005f, 45f));
-    }
-
-    private static AudioClip BuildSniperShot()
-    {
-        System.Random random = new System.Random(8137);
-        return MakeClip("SniperShot", 0.34f, t =>
-        {
-            float noise = (float)(random.NextDouble() * 2.0 - 1.0);
-            float sweep = Mathf.Sin(2f * Mathf.PI * (1450f * t - 1700f * t * t));
-            float crack = Mathf.Sin(2f * Mathf.PI * 92f * t) * 0.45f;
-            return (noise * Mathf.Exp(-t * 38f) * 0.55f +
-                    sweep * Mathf.Exp(-t * 16f) * 0.3f +
-                    crack * Mathf.Exp(-t * 11f)) * Mathf.Min(1f, t * 900f);
-        });
-    }
-
-    private static AudioClip BuildWaveStart()
-    {
-        return MakeClip("WaveStart", 0.5f, t =>
-        {
-            float frequency = t < 0.13f ? 392f : (t < 0.26f ? 523.25f : 659.25f);
-            float local = t < 0.13f ? t : (t < 0.26f ? t - 0.13f : t - 0.26f);
-            return Mathf.Sin(2f * Mathf.PI * frequency * t) *
-                   Mathf.Min(1f, local / 0.01f) * Mathf.Exp(-local * 10f);
-        });
-    }
-
-    private static AudioClip BuildWaveClear()
-    {
-        float[] notes = { 523.25f, 659.25f, 783.99f, 1046.5f };
-        return MakeClip("WaveClear", 0.65f, t =>
-        {
-            int index = Mathf.Clamp((int)(t / 0.13f), 0, notes.Length - 1);
-            float local = t - index * 0.13f;
-            float tone = Mathf.Sin(2f * Mathf.PI * notes[index] * t) +
-                         0.22f * Mathf.Sin(2f * Mathf.PI * notes[index] * 2f * t);
-            return tone * Mathf.Clamp01(local / 0.012f) * Mathf.Exp(-local * 12f);
-        });
-    }
-
-    private static AudioClip BuildExplosion()
-    {
-        System.Random random = new System.Random(4411);
-        float lowPass = 0f;
-        return MakeClip("Explosion", 1.05f, t =>
-        {
-            float noise = (float)(random.NextDouble() * 2.0 - 1.0);
-            lowPass += (noise - lowPass) * 0.06f;
-            float rumble = Mathf.Sin(2f * Mathf.PI * (86f * t - 26f * t * t));
-            return lowPass * Mathf.Exp(-t * 4.8f) * 1.5f +
-                   rumble * Mathf.Exp(-t * 3.8f) * 0.65f +
-                   noise * Mathf.Exp(-t * 22f) * 0.3f;
-        });
-    }
-
-    private static AudioClip BuildEndingChime()
-    {
-        float[] notes = { 523.25f, 659.25f, 783.99f, 1046.5f };
-        float[] starts = { 0f, 0.16f, 0.32f, 0.55f };
-        return MakeClip("EndingChime", 1.5f, t =>
-        {
-            float sum = 0f;
-            for (int i = 0; i < notes.Length; i++)
-            {
-                if (t < starts[i]) continue;
-                float local = t - starts[i];
-                sum += Mathf.Sin(2f * Mathf.PI * notes[i] * t) *
-                       Mathf.Min(1f, local / 0.015f) * Mathf.Exp(-local * 3.6f);
-            }
-            return sum * 0.35f;
-        });
     }
 }

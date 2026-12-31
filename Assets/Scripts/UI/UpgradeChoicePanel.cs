@@ -11,6 +11,8 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
 {
     [SerializeField] private GameObject window;
     [SerializeField] private Button[] choiceButtons = new Button[3];
+    [SerializeField] private Image[] choiceCardBackgrounds = new Image[3];
+    [SerializeField] private Sprite[] rarityCardSprites = new Sprite[4];
     [SerializeField] private TextMeshProUGUI[] choiceNames = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceMetaTexts = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceDescriptions = new TextMeshProUGUI[3];
@@ -121,8 +123,12 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
             UpgradeDefinition definition = UpgradeCatalog.Find(offerIds[i]);
             if (definition == null) continue;
 
+            ApplyCardVisual(i, definition.Rarity);
             if (choiceNames[i] != null) choiceNames[i].text = definition.Name;
-            if (choiceDescriptions[i] != null) choiceDescriptions[i].text = definition.Description;
+            if (choiceDescriptions[i] != null)
+                choiceDescriptions[i].text = boundPlayer != null
+                    ? boundPlayer.DescribeUpgrade(definition)
+                    : UpgradeCatalog.Describe(definition, default);
             if (choiceMetaTexts[i] != null)
                 choiceMetaTexts[i].text = RarityName(definition.Rarity);
             if (choiceStackTexts[i] != null)
@@ -131,6 +137,57 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
                 choiceStackTexts[i].text = "已有 " + stacks + " / " + definition.MaxStacks + " 层";
             }
         }
+    }
+
+    private void ApplyCardVisual(int index, UpgradeRarity rarity)
+    {
+        if (choiceCardBackgrounds != null && index >= 0 && index < choiceCardBackgrounds.Length && choiceCardBackgrounds[index] != null)
+        {
+            if (rarityCardSprites != null && rarityCardSprites.Length > 0)
+            {
+                int spriteIndex = Mathf.Clamp((int)rarity, 0, rarityCardSprites.Length - 1);
+                if (rarityCardSprites[spriteIndex] != null)
+                    choiceCardBackgrounds[index].sprite = rarityCardSprites[spriteIndex];
+            }
+        }
+
+        // 四种升级卡底色明暗不同：普通/史诗/传说偏亮用深色字，稀有是深蓝底用浅色字。
+        Color nameColor;
+        Color descriptionColor;
+        Color metaColor;
+        Color stackColor;
+        switch (rarity)
+        {
+            case UpgradeRarity.Rare:
+                nameColor = new Color(1f, 0.93f, 0.72f, 1f);
+                descriptionColor = new Color(0.95f, 0.97f, 1f, 1f);
+                metaColor = new Color(1f, 0.85f, 0.45f, 1f);
+                stackColor = new Color(0.82f, 0.9f, 1f, 1f);
+                break;
+            case UpgradeRarity.Epic:
+                nameColor = new Color(0.18f, 0.06f, 0.28f, 1f);
+                descriptionColor = new Color(0.15f, 0.08f, 0.24f, 1f);
+                metaColor = new Color(0.42f, 0.1f, 0.5f, 1f);
+                stackColor = new Color(0.25f, 0.12f, 0.34f, 1f);
+                break;
+            case UpgradeRarity.Legendary:
+                nameColor = new Color(0.28f, 0.08f, 0.02f, 1f);
+                descriptionColor = new Color(0.22f, 0.08f, 0.04f, 1f);
+                metaColor = new Color(0.6f, 0.2f, 0.02f, 1f);
+                stackColor = new Color(0.35f, 0.14f, 0.05f, 1f);
+                break;
+            default:
+                nameColor = new Color(0.08f, 0.09f, 0.15f, 1f);
+                descriptionColor = new Color(0.12f, 0.13f, 0.2f, 1f);
+                metaColor = new Color(0.25f, 0.12f, 0.35f, 1f);
+                stackColor = new Color(0.2f, 0.22f, 0.3f, 1f);
+                break;
+        }
+
+        if (choiceNames[index] != null) choiceNames[index].color = nameColor;
+        if (choiceDescriptions[index] != null) choiceDescriptions[index].color = descriptionColor;
+        if (choiceMetaTexts[index] != null) choiceMetaTexts[index].color = metaColor;
+        if (choiceStackTexts[index] != null) choiceStackTexts[index].color = stackColor;
     }
 
     private void OnClickChoice(int optionIndex)
@@ -156,6 +213,7 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
         {
             case UpgradeRarity.Rare: return "稀有";
             case UpgradeRarity.Epic: return "史诗";
+            case UpgradeRarity.Legendary: return "传说";
             default: return "普通";
         }
     }

@@ -102,7 +102,9 @@ public sealed class MissionMapUI : MonoBehaviour
     {
         if (bigMapPanel == null) return;
 
-        if (GameInput.Map.WasPressedThisFrame() && (isOpen || !SupplyHud.IsShopOpen))
+        if (GameInput.Map.WasPressedThisFrame() && (isOpen ||
+            (!SupplyHud.IsShopOpen && !BagPanelController.IsOpen &&
+             !SettingsPanelController.IsAnyOpen && !SettingsPanelController.WasClosedThisFrame)))
             SetBigMapOpen(!isOpen);
 
         if (isOpen && GameInput.Cancel.WasPressedThisFrame())

@@ -99,8 +99,14 @@ public class PlayerHealthBar : MonoBehaviour
 
     // ───────────────────────────── ④ 血滴 ─────────────────────────────
     [Header("④ 掉血血滴 Blood Drops")]
-    [Tooltip("掉血时从血条末端往下掉血滴。代码画小方块，不用粒子系统 —— 像素风里粒子系统的软边圆点会糊成白雾")]
+    [Tooltip("掉血时从血条末端往下掉血滴。血滴使用预先做好的预制体对象池复用，不在运行时造 UI 或贴图")]
     public bool spawnBlood = true;
+
+    [Tooltip("血滴预制体（带 Image 的真实 UI 预制体）；留空时不会生成血滴并有警告")]
+    public Image bloodDropPrefab;
+
+    [Tooltip("对象池预生成数量；同屏最多同时存在这么多滴")]
+    [Min(1)] public int bloodPoolSize = 16;
 
     [Tooltip("一次掉血掉几滴")]
     [Range(0, 20)] public int bloodPerHit = 6;
@@ -164,9 +170,10 @@ public class PlayerHealthBar : MonoBehaviour
     private float shakeTick;
     private Vector2 shakeOffset;
 
-    // 血滴
+    // 血滴对象池
     private class Drop
     {
+        public GameObject go;
         public RectTransform rt;
         public Image img;
         public Vector2 pos;      // 父级坐标系里的位置
@@ -176,7 +183,8 @@ public class PlayerHealthBar : MonoBehaviour
     }
 
     private readonly List<Drop> drops = new List<Drop>(16);
-    private static Sprite whiteSprite;
+    private readonly List<Drop> bloodPool = new List<Drop>(16);
+    private bool bloodPrefabWarned;
 
     // ═════════════════════════════ 生命周期 ═════════════════════════════
     private void Awake()
@@ -197,6 +205,7 @@ public class PlayerHealthBar : MonoBehaviour
         // 组件开关统一交给 OwnText 处理：Show Text 关掉就说明文字归你管，
         // 你手动关掉 TextMeshPro 组件来藏文字是有效的，脚本不会偷偷给你打开。
         CollectShakeTargets();
+        BuildBloodPool();
     }
 
     private void Update()
@@ -233,11 +242,11 @@ public class PlayerHealthBar : MonoBehaviour
 
     private void OnDestroy()
     {
-        // 血滴挂在血条的父级下，不是本物体的子物体，得自己清，否则退出场景会留一堆小方块
-        for (int i = 0; i < drops.Count; i++)
-            if (drops[i].rt != null) Destroy(drops[i].rt.gameObject);
-
+        // 对象池血滴挂在血条的父级下，不是本物体的子物体，退出场景时统一回收
         drops.Clear();
+        for (int i = 0; i < bloodPool.Count; i++)
+            if (bloodPool[i].go != null) Destroy(bloodPool[i].go);
+        bloodPool.Clear();
     }
 
     /// <summary>
@@ -476,45 +485,83 @@ public class PlayerHealthBar : MonoBehaviour
     }
 
     // ═════════════════════════════ 血滴 ═════════════════════════════
-    private void SpawnBlood(int count)
+    private void BuildBloodPool()
     {
-        if (fillImage == null || count <= 0) return;
+        if (!spawnBlood || bloodPool.Count > 0) return;
+        if (bloodDropPrefab == null || fillImage == null) return;
 
         Transform parent = fillImage.transform.parent;
         if (parent == null) return;
+
+        int count = Mathf.Max(1, bloodPoolSize);
+        for (int i = 0; i < count; i++)
+        {
+            Image img = Instantiate(bloodDropPrefab, parent);
+            if (img == null) continue;
+
+            img.raycastTarget = false;
+            Drop d = new Drop
+            {
+                go = img.gameObject,
+                rt = img.rectTransform,
+                img = img
+            };
+            d.go.SetActive(false);
+            bloodPool.Add(d);
+        }
+    }
+
+    private Drop TakePooledDrop()
+    {
+        for (int i = 0; i < bloodPool.Count; i++)
+        {
+            Drop d = bloodPool[i];
+            if (d != null && d.go != null && !d.go.activeSelf) return d;
+        }
+        return null;
+    }
+
+    private void SpawnBlood(int count)
+    {
+        if (!spawnBlood || count <= 0) return;
+        if (fillImage == null) return;
+
+        BuildBloodPool();
+        if (bloodPool.Count == 0)
+        {
+            if (bloodDropPrefab == null && !bloodPrefabWarned)
+            {
+                bloodPrefabWarned = true;
+                Debug.LogWarning("[PlayerHealthBar] 勾了 Spawn Blood，但 Blood Drop Prefab 没有绑定；不会在运行时生成血滴。", this);
+            }
+            return;
+        }
 
         Rect r = fillImage.rectTransform.rect;                               // 填充条的本地矩形
         float endX = r.xMin + r.width * Mathf.Clamp01(fillImage.fillAmount); // 当前血量的末端（本地 x）
 
         for (int i = 0; i < count; i++)
         {
-            var go = new GameObject("BloodDrop", typeof(RectTransform), typeof(Image));
-            var rt = (RectTransform)go.transform;
-            rt.SetParent(parent, false);
-            rt.SetAsLastSibling();     // 压在最上面，别被外框挡住
-            rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);   // 跟填充条同一套锚点，位置才好算
+            Drop d = TakePooledDrop();
+            if (d == null) break;   // 池子全在用就跳过本次多余血滴，保持固定池大小
 
-            var img = go.GetComponent<Image>();
-            img.sprite = GetWhiteSprite();
-            img.color = bloodColor;
-            img.raycastTarget = false; // UI 血滴不该吃掉鼠标事件
-
-            rt.sizeDelta = new Vector2(bloodSize.x * Random.Range(0.7f, 1.2f),
+            d.rt.SetParent(fillImage.transform.parent, false);
+            d.rt.SetAsLastSibling();     // 压在最上面，别被外框挡住
+            d.rt.anchorMin = d.rt.anchorMax = new Vector2(0.5f, 0.5f);   // 跟填充条同一套锚点，位置才好算
+            d.img.color = bloodColor;
+            d.rt.sizeDelta = new Vector2(bloodSize.x * Random.Range(0.7f, 1.2f),
                                        bloodSize.y * Random.Range(0.7f, 1.3f));
 
             // 在血条末端随机取一点当出生位置；TransformPoint 会自动处理父级坐标和 Canvas 缩放
             float y = Random.Range(r.yMin + r.height * 0.2f, r.yMax - r.height * 0.2f);
-            rt.position = fillImage.rectTransform.TransformPoint(new Vector3(endX, y, 0f));
+            d.rt.position = fillImage.rectTransform.TransformPoint(new Vector3(endX, y, 0f));
+            d.rt.localScale = Vector3.one;
 
-            var d = new Drop
-            {
-                rt = rt,
-                img = img,
-                pos = rt.anchoredPosition,
-                vel = new Vector2(Random.Range(-40f, 70f), -Random.Range(bloodSpeed.x, bloodSpeed.y)),
-                age = 0f,
-                life = Random.Range(bloodLife.x, bloodLife.y)
-            };
+            d.pos = d.rt.anchoredPosition;
+            d.vel = new Vector2(Random.Range(-40f, 70f), -Random.Range(bloodSpeed.x, bloodSpeed.y));
+            d.age = 0f;
+            d.life = Random.Range(bloodLife.x, bloodLife.y);
+            d.go.SetActive(true);
             drops.Add(d);
         }
     }
@@ -527,7 +574,7 @@ public class PlayerHealthBar : MonoBehaviour
         {
             Drop d = drops[i];
 
-            if (d.rt == null)
+            if (d.rt == null || d.go == null)
             {
                 drops.RemoveAt(i);
                 continue;
@@ -536,7 +583,9 @@ public class PlayerHealthBar : MonoBehaviour
             d.age += dt;
             if (d.age >= d.life)
             {
-                Destroy(d.rt.gameObject);
+                d.go.SetActive(false);
+                d.rt.anchoredPosition = Vector2.zero;
+                d.rt.localScale = Vector3.one;
                 drops.RemoveAt(i);
                 continue;
             }
@@ -552,26 +601,6 @@ public class PlayerHealthBar : MonoBehaviour
             c.a = 1f - k;
             d.img.color = c;
         }
-    }
-
-    // 1x1 白点：Image 靠 sizeDelta 拉成任意大小的纯色块，不依赖任何贴图资源
-    private static Sprite GetWhiteSprite()
-    {
-        if (whiteSprite != null) return whiteSprite;
-
-        var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
-        {
-            filterMode = FilterMode.Point,
-            wrapMode = TextureWrapMode.Clamp,
-            hideFlags = HideFlags.HideAndDontSave
-        };
-        tex.SetPixel(0, 0, Color.white);
-        tex.Apply();
-
-        whiteSprite = Sprite.Create(tex, new Rect(0f, 0f, 1f, 1f), new Vector2(0.5f, 0.5f), 1f);
-        whiteSprite.name = "UIPixel";
-        whiteSprite.hideFlags = HideFlags.HideAndDontSave;
-        return whiteSprite;
     }
 
     // ═════════════════════════════ 查找引用 ═════════════════════════════

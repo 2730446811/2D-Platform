@@ -143,7 +143,7 @@ public static class GameInput
         drop.AddBinding("<Gamepad>/dpad/down");
         drop.AddBinding("<Gamepad>/leftStick/down");
 
-        // F：所有交互统一键。E 不再承担交互，也不再是药水键。
+        // F：所有交互统一键。E 留给生命药水，不再承担交互。
         interact = new InputAction("Interact", InputActionType.Button, "<Keyboard>/f");
         interact.AddBinding("<Gamepad>/buttonNorth");     // Xbox 的 Y / PS 的 △
 
@@ -151,7 +151,7 @@ public static class GameInput
         cancel.AddBinding("<Gamepad>/buttonEast");        // Xbox 的 B / PS 的 ○
 
         // 新玩法按键（第一版只绑键盘；手柄映射留到 polish 统一处理）。
-        potionHealth = new InputAction("PotionHealth", InputActionType.Button, "<Keyboard>/h");
+        potionHealth = new InputAction("PotionHealth", InputActionType.Button, "<Keyboard>/e");
         potionMana = new InputAction("PotionMana", InputActionType.Button, "<Keyboard>/g");
         shopBag = new InputAction("ShopBag", InputActionType.Button, "<Keyboard>/b");
         weapon1 = new InputAction("Weapon1", InputActionType.Button, "<Keyboard>/1");
@@ -210,9 +210,9 @@ public static class GameInput
         Add("下穿平台（方向键）", drop, "<Keyboard>/downArrow");
         Add("交互", interact, "<Keyboard>/f");
         Add("关闭对话", cancel, "<Keyboard>/escape");
-        Add("血瓶", potionHealth, "<Keyboard>/h");
+        Add("血瓶", potionHealth, "<Keyboard>/e");
         Add("蓝瓶", potionMana, "<Keyboard>/g");
-        Add("商店背包", shopBag, "<Keyboard>/b");
+        Add("背包", shopBag, "<Keyboard>/b");
         Add("武器 1", weapon1, "<Keyboard>/1");
         Add("武器 2", weapon2, "<Keyboard>/2");
     }

@@ -8,7 +8,7 @@ public sealed class PlayerProfileData
 {
     public int version = 1;
     public int gold;
-    public int[] baseStatLevels = new int[5];
+    public int[] baseStatLevels = new int[6];
 }
 
 /// <summary>

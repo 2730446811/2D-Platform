@@ -1,31 +1,32 @@
-using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
-/// A 区战斗的本地表现：开战时把镜头限制在竞技场范围，清场后恢复 A 区镜头并打开出口门。
-/// 只读取服务器同步的 NetworkWaveDirector 状态，不改玩法判定，也不向服务器发消息。
+/// A 区战斗的本地表现控制：
+/// 开战时把镜头限制在竞技场范围并关闭出口门；四小波全部清空后恢复 A 区镜头并打开出口门。
+/// 只读取服务器同步的 NetworkWaveDirector 状态，不改波次判定，也不在这里绘制提示。
+/// 玩家看到的 A 区提示统一由 MissionOneFlow 驱动场景里的 HintPanel / HintText。
 /// </summary>
 [DisallowMultipleComponent]
 public sealed class ArenaCombatFlow : MonoBehaviour
 {
-    [Header("引用（由一次性设置脚本填写）")]
+    [Header("引用（A 区战斗范围与出口门）")]
+    [Tooltip("A 区波次源，读取 IsSequenceActive / IsCleared。")]
     public NetworkWaveDirector waveDirector;
-    public CameraFollow cameraFollow;
-    public BoundsBox combatCameraBounds;
-    public BoundsBox areaCameraBounds;
-    public BoxCollider2D exitGate;
 
-    [Header("清场提示（OnGUI 占位，之后换正式 UI）")]
-    public string clearedPrompt = "A 区已清空 —— 向右前进 →";
-    public string blockedPrompt = "A 区尚未清空，先清理全部敌人";
-    [Tooltip("本地玩家超过这个 x 才提示门还没开")]
-    public float blockedPromptMinX = 72f;
-    [Tooltip("本地玩家超过这个 x 后不再显示 A 区提示（进入 B 区后会自动隐藏）")]
-    public float areaPromptMaxX = 100f;
+    [Tooltip("主相机的跟随组件，用于战斗开始/结束时切换镜头边界。")]
+    public CameraFollow cameraFollow;
+
+    [Tooltip("战斗镜头范围：开战后镜头限制在这个矩形内。")]
+    public BoundsBox combatCameraBounds;
+
+    [Tooltip("A 区常规镜头范围：清场后恢复。")]
+    public BoundsBox areaCameraBounds;
+
+    [Tooltip("A 区出口的实体阻挡门（A_ClearGate 上的 BoxCollider2D）。清场前启用，清场后关闭。")]
+    public BoxCollider2D exitGate;
 
     private bool combatBoundsApplied;
     private bool warnedMissingSetup;
-    private GUIStyle promptStyle;
 
     private void Awake()
     {
@@ -37,7 +38,7 @@ public sealed class ArenaCombatFlow : MonoBehaviour
     {
         if (waveDirector == null) return;
 
-        // 离线进入 Mission 时波次对象不会 Spawn；此时不要用战斗门挡住单机路线。
+        // 离线直接进入 Mission 时波次源不会 Spawn；不拦截路线，也不切战斗镜头。
         if (!waveDirector.IsSpawned)
         {
             if (combatBoundsApplied) ApplyCameraBounds(false);
@@ -49,7 +50,7 @@ public sealed class ArenaCombatFlow : MonoBehaviour
         if (inCombat != combatBoundsApplied)
             ApplyCameraBounds(inCombat);
 
-        // 开战前、战斗中、波次间隔都关着；最后一波清完才放行。
+        // 开战前、四小波进行中以及波次间隔都挡门；最后一波清空后放行。
         SetGateBlocked(!waveDirector.IsCleared);
     }
 
@@ -77,52 +78,5 @@ public sealed class ArenaCombatFlow : MonoBehaviour
         if (exitGate == null) return;
         if (exitGate.enabled != blocked)
             exitGate.enabled = blocked;
-    }
-
-    private bool TryGetLocalPlayerPosition(out Vector3 position)
-    {
-        NetworkManager manager = NetworkManager.Singleton;
-        if (manager != null && manager.IsListening &&
-            manager.LocalClient != null && manager.LocalClient.PlayerObject != null)
-        {
-            position = manager.LocalClient.PlayerObject.transform.position;
-            return true;
-        }
-
-        if (cameraFollow != null && cameraFollow.target != null)
-        {
-            position = cameraFollow.target.position;
-            return true;
-        }
-
-        position = default;
-        return false;
-    }
-
-    // OnGUI 只作测试期占位；正式界面仍按计划换成 Canvas 上的 TextMeshPro 提示。
-    private void OnGUI()
-    {
-        if (waveDirector == null || !waveDirector.IsSpawned) return;
-        if (!TryGetLocalPlayerPosition(out Vector3 localPosition)) return;
-        if (localPosition.x > areaPromptMaxX) return;
-
-        bool cleared = waveDirector.IsCleared;
-        bool blocked = !cleared && localPosition.x >= blockedPromptMinX;
-        if (!cleared && !blocked) return;
-
-        if (promptStyle == null)
-        {
-            promptStyle = new GUIStyle(GUI.skin.box)
-            {
-                alignment = TextAnchor.MiddleCenter,
-                fontSize = 28,
-                fontStyle = FontStyle.Bold,
-                wordWrap = false,
-            };
-            promptStyle.normal.textColor = new Color(1f, 0.94f, 0.68f, 1f);
-        }
-
-        Rect rect = new Rect((Screen.width - 760f) * 0.5f, 72f, 760f, 68f);
-        GUI.Box(rect, cleared ? clearedPrompt : blockedPrompt, promptStyle);
     }
 }

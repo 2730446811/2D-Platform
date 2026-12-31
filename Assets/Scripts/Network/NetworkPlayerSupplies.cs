@@ -24,6 +24,7 @@ public sealed partial class NetworkPlayer
         -1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private SupplyHud supplyHud;
+    private PotionHealVisual potionHealVisual;
     private bool suppliesInitialized;
     private ulong activeReviveTargetClientId = ulong.MaxValue;
     private float activeReviveElapsed;
@@ -41,7 +42,13 @@ public sealed partial class NetworkPlayer
     public float ReviveRange => Mathf.Max(0.1f, Tuning.reviveRange);
     public int HealthPotionPrice => Mathf.Max(0, Tuning.healthPotionPrice);
     public int ManaPotionPrice => Mathf.Max(0, Tuning.manaPotionPrice);
-    public int HealthPotionHeal => Mathf.Max(1, Tuning.healthPotionHeal);
+    /// <summary>一瓶生命药水恢复最大生命的比例（默认 0.5 = 50%）。</summary>
+    public float HealthPotionHealFraction => Mathf.Clamp(Tuning.healthPotionHealFraction, 0.05f, 1f);
+    /// <summary>当前最大生命下，一瓶生命药水实际恢复的生命点数。</summary>
+    public int HealthPotionHealAmount =>
+        health != null ? Mathf.Max(1, Mathf.CeilToInt(health.MaxHp * HealthPotionHealFraction)) : 0;
+    /// <summary>每次开始任务时发放的生命药水数量。</summary>
+    public int StartingHealthPotionCount => Mathf.Clamp(Tuning.startingHealthPotionCount, 0, MaxSupplyStack);
     public float ManaPotionRestore => Mathf.Max(1f, Tuning.manaPotionRestore);
     public int MaxSupplyStack => Mathf.Max(1, Tuning.maxSupplyStack);
     public bool IsDowned => health != null && health.IsDead;
@@ -55,11 +62,11 @@ public sealed partial class NetworkPlayer
         if (suppliesInitialized) return;
         suppliesInitialized = true;
 
+        potionHealVisual = GetComponent<PotionHealVisual>();
         if (IsOwner)
         {
-            if (supplyHud == null)
-                supplyHud = gameObject.AddComponent<SupplyHud>();
-            supplyHud.Bind(this);
+            supplyHud = ResolveSupplyHud();
+            if (supplyHud != null) supplyHud.Bind(this);
         }
 
         if (IsServer)
@@ -72,9 +79,18 @@ public sealed partial class NetworkPlayer
         suppliesInitialized = false;
         if (supplyHud != null)
         {
-            Destroy(supplyHud);
+            supplyHud.Unbind(this);
             supplyHud = null;
         }
+    }
+
+    /// <summary>
+    /// 补给 HUD 现在是 Mission / LobbyRoom 场景里的真实 UGUI 对象；切场景后取当前场景的那一份。
+    /// </summary>
+    private static SupplyHud ResolveSupplyHud()
+    {
+        if (SupplyHud.Instance != null) return SupplyHud.Instance;
+        return FindAnyObjectByType<SupplyHud>(FindObjectsInactive.Include);
     }
 
     private void ServerEnsureSupplyDefaults()
@@ -86,12 +102,12 @@ public sealed partial class NetworkPlayer
             reviveProgress.Value = 0f;
     }
 
-    private void ServerResetRunSupplies()
+    private void ServerResetRunSupplies(int startingHealthPotions)
     {
         if (!IsServer || !IsSpawned) return;
         ServerStopRevive();
         personalCoins.Value = 0;
-        healthPotionCount.Value = 0;
+        healthPotionCount.Value = Mathf.Clamp(startingHealthPotions, 0, MaxSupplyStack);
         manaPotionCount.Value = 0;
         mana.Value = MaxMana;
         reviveProgress.Value = 0f;
@@ -100,21 +116,25 @@ public sealed partial class NetworkPlayer
 
     private void NotifySupplyOwner(string message)
     {
-        if (!IsServer) return;
-        if (IsOwner)
+        if (IsServer)
         {
-            if (supplyHud != null) supplyHud.ShowNotice(message);
-        }
-        else
-        {
-            SupplyNoticeRpc(message);
+            if (IsOwner)
+            {
+                SupplyHud hud = ResolveSupplyHud();
+                if (hud != null) hud.ShowNotice(message);
+            }
+            else
+            {
+                SupplyNoticeRpc(message);
+            }
         }
     }
 
     [Rpc(SendTo.Owner)]
     private void SupplyNoticeRpc(string message)
     {
-        if (supplyHud != null) supplyHud.ShowNotice(message);
+        SupplyHud hud = ResolveSupplyHud();
+        if (hud != null) hud.ShowNotice(message);
     }
 
     // ─────────────────────────── 金币：客户端请求入账 ───────────────────────────
@@ -239,10 +259,15 @@ public sealed partial class NetworkPlayer
                 NotifySupplyOwner("生命值已满，不消耗生命药水。");
                 return;
             }
-            int healedHp = health.ServerHealBySupply(HealthPotionHeal);
+            int beforeHp = health.CurrentHp;
+            int healAmount = Mathf.Max(1, Mathf.CeilToInt(health.MaxHp * HealthPotionHealFraction));
+            int healedHp = health.ServerHealBySupply(healAmount);
             SupplyHealedRpc(healedHp);
+            // 房主/单机主机本身就是服务器，不会收到 SendTo.NotServer 的 RPC，这里补播一次治疗特效。
+            if (IsOwner && potionHealVisual != null)
+                potionHealVisual.Play();
             healthPotionCount.Value--;
-            NotifySupplyOwner("使用了生命药水。");
+            NotifySupplyOwner("使用了生命药水，恢复了 " + Mathf.Max(0, healedHp - beforeHp) + " 点生命。");
         }
         else if (supplyType == SupplyManaPotion)
         {
@@ -267,6 +292,47 @@ public sealed partial class NetworkPlayer
     {
         if (health != null)
             health.ClientReceiveSupplyHeal(newHp);
+        if (potionHealVisual != null)
+            potionHealVisual.Play();
+    }
+
+    /// <summary>背包右键“丢弃”：只允许 Owner 发请求，由服务器扣掉 1 瓶并通知本人。</summary>
+    public void RequestDiscardSupply(int supplyType)
+    {
+        if (!IsSpawned || !IsOwner) return;
+        if (IsServer)
+            ServerTryDiscardSupply(supplyType, OwnerClientId);
+        else
+            RequestDiscardSupplyServerRpc(supplyType);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    private void RequestDiscardSupplyServerRpc(int supplyType, RpcParams rpcParams = default)
+    {
+        ServerTryDiscardSupply(supplyType, rpcParams.Receive.SenderClientId);
+    }
+
+    private void ServerTryDiscardSupply(int supplyType, ulong senderClientId)
+    {
+        if (!IsServer || !IsSpawned || senderClientId != OwnerClientId) return;
+        if (health == null || health.IsDead)
+        {
+            NotifySupplyOwner("倒地中，无法丢弃药水。");
+            return;
+        }
+
+        if (supplyType == SupplyHealthPotion)
+        {
+            if (healthPotionCount.Value <= 0) return;
+            healthPotionCount.Value--;
+            NotifySupplyOwner("丢弃了 1 瓶生命药水。");
+        }
+        else if (supplyType == SupplyManaPotion)
+        {
+            if (manaPotionCount.Value <= 0) return;
+            manaPotionCount.Value--;
+            NotifySupplyOwner("丢弃了 1 瓶法力药水。");
+        }
     }
 
     // ─────────────────────────── 倒地救援 ───────────────────────────

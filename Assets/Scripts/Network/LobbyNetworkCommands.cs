@@ -19,6 +19,12 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
 
     public static LobbyNetworkCommands Instance { get; private set; }
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        Instance = null;
+    }
+
     [SerializeField] private string lastMessage = "";
 
     private readonly List<GameObject> offlinePlayers = new List<GameObject>();
@@ -31,6 +37,16 @@ public sealed class LobbyNetworkCommands : MonoBehaviour
 
     private void Awake()
     {
+        // 主菜单和大厅场景各摆了一份 NetworkBootstrap：从主菜单进入大厅时，
+        // 主菜单那份已经被 NGO 设为常驻并占住 NetworkManager.Singleton，
+        // 大厅里这份如果不处理就会变成第二个 NetworkManager，导致 Singleton 指向没监听的旧实例。
+        // 这里只保留先创建的常驻实例，后加载的副本整份销毁。
+        if (Instance != null && Instance != this)
+        {
+            Destroy(gameObject);
+            return;
+        }
+
         Instance = this;
         manager = GetComponent<NetworkManager>();
         transport = GetComponent<UnityTransport>();

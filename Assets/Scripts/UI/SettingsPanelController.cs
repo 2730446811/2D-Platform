@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using TMPro;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 /// <summary>
@@ -36,6 +38,7 @@ public sealed class SettingsPanelController : MonoBehaviour
     public TMP_Text sfxVolumeValueText;
     public Button closeButton;
     public Button resetButton;
+    public Button mainMenuButton;
 
     [Header("分辨率（TMP 下拉框，选项直接在场景/预制体里手改）")]
     public TMP_Dropdown resolutionDropdown;
@@ -43,9 +46,15 @@ public sealed class SettingsPanelController : MonoBehaviour
     [Header("按键（大厅开启后可直接按 ESC 打开设置）")]
     [SerializeField] private bool allowEscapeOpen;
 
+    [Header("任务内暂停")]
+    [Tooltip("勾上后：单人任务打开设置时暂停世界（Time.timeScale = 0），联机或客机不暂停。大厅/主菜单保持关闭。")]
+    [SerializeField] private bool pauseSinglePlayerWorld;
+
     private readonly List<Vector2Int> resolutionOptions = new List<Vector2Int>();
 
     private bool refreshing;
+    private bool ownsWorldPause;
+    private float timeScaleBeforePause = 1f;
 
     private void Awake()
     {
@@ -78,14 +87,22 @@ public sealed class SettingsPanelController : MonoBehaviour
             closeButton.onClick.AddListener(Close);
         if (resetButton != null)
             resetButton.onClick.AddListener(ResetToDefaults);
+        if (mainMenuButton != null)
+            mainMenuButton.onClick.AddListener(ReturnToMainMenu);
 
         panel.SetActive(false);
     }
 
     private void OnDestroy()
     {
+        RestoreWorldPause();
         if (GameSettingsRuntime.Service != null)
             GameSettingsRuntime.Service.Changed -= OnSettingsChanged;
+    }
+
+    private void OnDisable()
+    {
+        RestoreWorldPause();
     }
 
     private void Update()
@@ -101,16 +118,32 @@ public sealed class SettingsPanelController : MonoBehaviour
             return;
         }
 
-        if (allowEscapeOpen && escapePressed && !LobbyBoardHud.IsBoardOpen &&
-            !LobbyInvitePanel.IsAnyOpen && !LobbyInvitePanel.WasClosedThisFrame)
+        if (allowEscapeOpen && escapePressed && CanOpenFromEscape())
             Open();
+    }
+
+    /// <summary>
+    /// ESC 打开设置前先看其他面板有没有占用输入：
+    /// 地图/背包/对话/大厅面板/会话菜单开着时，由它们自己处理这次 ESC，设置不抢焦点。
+    /// </summary>
+    private static bool CanOpenFromEscape()
+    {
+        if (SupplyHud.IsShopOpen) return false;
+        if (MissionMapUI.IsOpen || MissionMapUI.WasClosedThisFrame) return false;
+        if (BagPanelController.IsOpen || BagPanelController.WasClosedThisFrame) return false;
+        if (InteractionManager.IsAnyDialogOpen || InteractionManager.WasDialogClosedThisFrame) return false;
+        if (LobbyBoardHud.IsBoardOpen) return false;
+        if (LobbyInvitePanel.IsAnyOpen || LobbyInvitePanel.WasClosedThisFrame) return false;
+        if (SessionMenuController.Instance != null && SessionMenuController.Instance.IsOpen) return false;
+        return true;
     }
 
     /// <summary>给“设置”按钮的 OnClick 调用。</summary>
     public void Open()
     {
-        if (panel == null) return;
+        if (panel == null || panel.activeSelf) return;
         IsAnyOpen = true;
+        PauseWorldIfNeeded();
         Refresh();
         panel.SetActive(true);
     }
@@ -123,6 +156,58 @@ public sealed class SettingsPanelController : MonoBehaviour
             panel.SetActive(false);
         }
         if (IsAnyOpen) IsAnyOpen = false;
+        RestoreWorldPause();
+    }
+
+    /// <summary>
+    /// 设置面板里的“主菜单”按钮：主菜单场景只收起设置；
+    /// 大厅/任务场景复用会话菜单的返回流程，清理联机连接、暂停状态和未结算任务后再回主菜单。
+    /// </summary>
+    public void ReturnToMainMenu()
+    {
+        Close();
+        if (SceneManager.GetActiveScene().name == "MainMenu")
+            return;
+
+        if (SessionMenuController.Instance != null)
+        {
+            SessionMenuController.Instance.ReturnToMainMenuFromButton();
+            return;
+        }
+
+        Debug.LogWarning("[SettingsPanel] 当前场景没有 SessionMenuController，直接返回主菜单。", this);
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager != null && manager.IsListening)
+            manager.Shutdown();
+        MissionRunTracker.AbortCurrentRun();
+        SceneManager.LoadScene("MainMenu");
+    }
+
+    /// <summary>只有任务内 Settinghost 勾了暂停、并且是单人 Host/离线时才冻结世界。</summary>
+    private void PauseWorldIfNeeded()
+    {
+        if (!pauseSinglePlayerWorld || ownsWorldPause) return;
+        if (!IsSoloWorld()) return;
+
+        timeScaleBeforePause = Time.timeScale;
+        Time.timeScale = 0f;
+        ownsWorldPause = true;
+    }
+
+    private void RestoreWorldPause()
+    {
+        if (!ownsWorldPause) return;
+
+        Time.timeScale = timeScaleBeforePause;
+        ownsWorldPause = false;
+    }
+
+    private static bool IsSoloWorld()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager == null || !manager.IsListening) return true; // 离线场景按单人处理
+        if (!manager.IsServer) return false; // 联机客机：世界由房主推进
+        return manager.ConnectedClientsList == null || manager.ConnectedClientsList.Count <= 1;
     }
 
     private void Refresh()

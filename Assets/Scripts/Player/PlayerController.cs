@@ -220,6 +220,9 @@ public class PlayerController : MonoBehaviour
     private CollisionDetectionMode2D cdBeforeDash;   // 冲刺前的连续检测设置，收尾要还原
     private int airDashesLeft;        // 剩余空中冲刺次数，落地回满
     private float nextGhostTime;      // 下一个残影的生成时刻
+    private DashGhost[] dashGhostPool; // PlayerFx/DashGhostPool 下预先摆好的残影对象
+    private int nextDashGhostIndex;
+    private bool warnedMissingDashGhostPool;
     private string[] cachedParams;    // Animator 参数名缓存，用来安全地判断有没有 Dash 触发器
 
     // 冲刺穿怪
@@ -235,6 +238,10 @@ public class PlayerController : MonoBehaviour
     private float attackBufferedUntil; // 提前按下的攻击还等到什么时候
     private float attackFrameRate = 12f;   // Attack 剪辑帧率
     private float attackStartTime;         // 本次攻击开始的时刻
+    private float attackIntervalScale = 1f; // 本次攻击的间隔倍率（攻速/拔刀加成后）；1 = 原速
+    private bool attackAnimSpeedApplied;
+    private NetworkPlayer cachedNetworkPlayer;
+    private bool cachedNetworkPlayerChecked;
     private float nextFootstepTime;
     private int footstepCounter;
 
@@ -252,6 +259,7 @@ public class PlayerController : MonoBehaviour
     public float AttackClipLength => attackLen;
     public float AttackClipFrameRate => attackFrameRate;
     public float AttackStartTime => attackStartTime;
+    public float AttackIntervalScale => attackIntervalScale;
 
     private bool HasAnimator => useAnimator && anim != null;
 
@@ -279,6 +287,14 @@ public class PlayerController : MonoBehaviour
 
         health = GetComponent<PlayerHealth>();
         baseAlpha = sr != null ? sr.color.a : 1f;
+
+        // 冲刺残影只复用预制体里预先摆好的池对象，不在运行时创建任何 GameObject。
+        dashGhostPool = GetComponentsInChildren<DashGhost>(true);
+        for (int i = 0; i < dashGhostPool.Length; i++)
+        {
+            if (dashGhostPool[i] != null && dashGhostPool[i].gameObject.activeSelf)
+                dashGhostPool[i].gameObject.SetActive(false);
+        }
 
         // 只扫敌人的实体碰撞体：Trigger（攻击判定、拾取圈）不算「叠在一起」
         overlapFilter = new ContactFilter2D { useLayerMask = true, useTriggers = false };
@@ -315,6 +331,7 @@ public class PlayerController : MonoBehaviour
         // 输入动作归 GameInput 管（静态、跨场景、自己启停），这里只收自己的状态：
         // 失活时必须把状态还回去，否则复活 / 换场景之后人会一直半透明、一直穿怪。
         // 这里不能用协程（对象已经禁用），EndPassThrough 会自己走「立刻还原」那条分支。
+        RestoreAttackAnimatorSpeed();
         EndPassThrough();
         RestoreEnemyCollision();
     }
@@ -337,7 +354,14 @@ public class PlayerController : MonoBehaviour
     // ═════════════════════════════ 每帧 ═════════════════════════════
     private void Update()
     {
-        if (dead) return;
+        if (attackAnimSpeedApplied && !IsAttacking)
+            RestoreAttackAnimatorSpeed();
+
+        if (dead)
+        {
+            RestoreAttackAnimatorSpeed();
+            return;
+        }
 
         // 对话期间整段跳过读键：方向必须清零，只 return 的话上一帧的移动值还在，人会自己往前走。
         // 跳缓冲一起清掉，否则对话结束后人会莫名其妙蹦一下。
@@ -372,12 +396,14 @@ public class PlayerController : MonoBehaviour
         if (enableDash && dashAction.WasPressedThisFrame()) TryDash();
         if (dashing && dashAfterimage) TickGhost();
 
-        // 商店/背包开着时，鼠标左键是用来点购买按钮的，不能顺手砍一刀或开狙击。
-        // 移动、跳跃、冲刺仍然照常，所以这里不能直接 return 或设置 InputLocked。
-        if (SupplyHud.IsShopOpen)
+        // 商店/背包/设置面板开着时，鼠标左键是用来点按钮、滑条或拖道具的，不能顺手砍一刀或开狙击。
+        // 移动、跳跃、冲刺仍然照常（单人打开设置时由 SettingsPanelController 暂停时间）；
+        // 所以这里不能直接 return 或设置 InputLocked。
+        bool uiMenuOpen = SupplyHud.IsShopOpen || BagPanelController.IsOpen || SettingsPanelController.IsAnyOpen || SettingsPanelController.WasClosedThisFrame;
+        if (uiMenuOpen)
             attackBufferedUntil = 0f;
 
-        if (!SupplyHud.IsShopOpen && attackAction.WasPressedThisFrame())
+        if (!uiMenuOpen && attackAction.WasPressedThisFrame())
         {
             NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
             if (weaponOwner == null || !weaponOwner.IsSniperModeActive)
@@ -393,10 +419,10 @@ public class PlayerController : MonoBehaviour
         if (attackBufferedUntil > 0f)
         {
             if (Time.time > attackBufferedUntil) attackBufferedUntil = 0f;
-            else if (!SupplyHud.IsShopOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
+            else if (!uiMenuOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
         }
 
-        if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; Trigger(hHit); }
+        if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; RestoreAttackAnimatorSpeed(); Trigger(hHit); }
         if (deadAction.WasPressedThisFrame()) Die();
 
         SyncAnimator();
@@ -419,8 +445,6 @@ public class PlayerController : MonoBehaviour
                 hard ? SfxId.PlayerLandHard : SfxId.PlayerLand,
                 hard ? 0.7f : 0.48f,
                 Mathf.Clamp(1.04f - impactSpeed * 0.012f, 0.86f, 1.04f));
-            if (hard)
-                CombatFeedback.NotifyHardLanding(impactSpeed);
             nextFootstepTime = Time.time + 0.18f;
         }
 
@@ -515,6 +539,7 @@ public class PlayerController : MonoBehaviour
     }
 
     // ═════════════════════════════ 行为 ═════════════════════════════
+
     private void MoveHorizontally()
     {
         float cap = IsAttacking ? attackMoveSpeed : maxSpeed;
@@ -624,6 +649,7 @@ public class PlayerController : MonoBehaviour
         // attackReadyAt 原本按整段攻击时长设置，不清掉的话，哪怕已经
         // 用冲刺取消了攻击，冲刺结束后的短时间内仍会被它拦住。
         attackReadyAt = 0f;
+        RestoreAttackAnimatorSpeed();
         attackBufferedUntil = 0f;
         buffer = 0f;
 
@@ -658,9 +684,13 @@ public class PlayerController : MonoBehaviour
 
             // 残影是纯表现。网络只负责通知“我冲刺了”，各客户端用自己画面里
             // 已经插值后的远端 Transform 生成残影，不传播每个残影的旧位置快照。
-            NetworkPlayer networkPlayer = GetComponent<NetworkPlayer>();
+            NetworkPlayer networkPlayer = GetCachedNetworkPlayer();
             if (networkPlayer != null) networkPlayer.BroadcastDashStart();
         }
+
+        // 升级“闪避射击”：冲刺成功就让服务器登记 1.5 秒强化窗口（没这个升级时服务器会直接忽略）。
+        NetworkPlayer dashOwner = GetCachedNetworkPlayer();
+        if (dashOwner != null) dashOwner.NotifyLocalDashStarted();
 
         GameAudio.PlaySfx(SfxId.PlayerDash, 0.58f, 1f);
         return true;
@@ -831,20 +861,36 @@ public class PlayerController : MonoBehaviour
     private void SpawnDashGhost(Vector3 position, Quaternion rotation, Vector3 scale, bool flipX)
     {
         if (sr == null) return;
+        if (dashGhostPool == null || dashGhostPool.Length == 0)
+        {
+            if (!warnedMissingDashGhostPool)
+            {
+                warnedMissingDashGhostPool = true;
+                Debug.LogWarning($"[PlayerController] 「{name}」缺少冲刺残影池，请检查 Player_Network/PlayerFx/DashGhostPool 下是否有挂了 DashGhost 的子对象。", this);
+            }
+            return;
+        }
 
-        var go = new GameObject("DashGhost");
-        go.transform.SetPositionAndRotation(position, rotation);
-        go.transform.localScale = scale;
+        DashGhost ghost = null;
+        for (int i = 0; i < dashGhostPool.Length; i++)
+        {
+            int index = (nextDashGhostIndex + i) % dashGhostPool.Length;
+            DashGhost candidate = dashGhostPool[index];
+            if (candidate == null || candidate.IsPlaying) continue;
+            ghost = candidate;
+            nextDashGhostIndex = (index + 1) % dashGhostPool.Length;
+            break;
+        }
 
-        var gsr = go.AddComponent<SpriteRenderer>();
-        gsr.sprite = sr.sprite;
-        gsr.flipX = flipX;
-        gsr.sharedMaterial = sr.sharedMaterial;
-        gsr.sortingLayerName = sr.sortingLayerName;
-        gsr.sortingOrder = sr.sortingOrder - 1;   // 压在角色下面，别盖住本体
-        gsr.color = dashGhostColor;
+        // 极端情况（例如把 dashGhostCount 调到比池子还大）才复用最旧的残影，仍然不生成新对象。
+        if (ghost == null)
+        {
+            ghost = dashGhostPool[nextDashGhostIndex % dashGhostPool.Length];
+            nextDashGhostIndex = (nextDashGhostIndex + 1) % dashGhostPool.Length;
+        }
+        if (ghost == null) return;
 
-        go.AddComponent<DashGhost>().Init(gsr, dashGhostColor, dashGhostLife);
+        ghost.Play(position, rotation, scale, flipX, sr, dashGhostColor, dashGhostLife);
     }
 
     /// <summary>联机时房主/其他客户端也补一份本地残影。只做表现，不改位置和玩法状态。</summary>
@@ -1023,16 +1069,51 @@ public class PlayerController : MonoBehaviour
     public bool TryAttack()
     {
         if (dead || dashing || !HasAnimator) return false;
-        NetworkPlayer weaponOwner = GetComponent<NetworkPlayer>();
+        NetworkPlayer weaponOwner = GetCachedNetworkPlayer();
         if (weaponOwner != null && weaponOwner.IsSniperModeActive) return false;
         if (Time.time < attackReadyAt) return false;
 
+        // 攻速提升/拔刀：压缩近战前后摇，并同步加速本次 Attack 动画；判定窗口由 PlayerAttack 按倍率换算。
+        float intervalScale = weaponOwner != null
+            ? Mathf.Clamp(weaponOwner.MeleeAttackIntervalMultiplier, 0.1f, 1f)
+            : 1f;
         attackStartTime = Time.time;
-        attackLockEnd = Time.time + attackLen * Mathf.Clamp01(attackLockRatio);
-        attackReadyAt = Time.time + attackLen + attackCooldown;
+        attackIntervalScale = intervalScale;
+        attackLockEnd = Time.time + attackLen * intervalScale * Mathf.Clamp01(attackLockRatio);
+        attackReadyAt = Time.time + (attackLen + attackCooldown) * intervalScale;
+
+        if (intervalScale < 0.999f)
+        {
+            anim.speed = 1f / Mathf.Max(0.05f, intervalScale);
+            attackAnimSpeedApplied = true;
+        }
+        else
+        {
+            RestoreAttackAnimatorSpeed();
+        }
+
         anim.SetTrigger(hAttack);
         GameAudio.PlaySfx(SfxId.PlayerAttack, 0.55f, 1f);
         return true;
+    }
+
+    private NetworkPlayer GetCachedNetworkPlayer()
+    {
+        if (!cachedNetworkPlayerChecked)
+        {
+            cachedNetworkPlayerChecked = true;
+            cachedNetworkPlayer = GetComponent<NetworkPlayer>();
+        }
+        return cachedNetworkPlayer;
+    }
+
+    private void RestoreAttackAnimatorSpeed()
+    {
+        if (!attackAnimSpeedApplied)
+            return;
+        attackAnimSpeedApplied = false;
+        if (HasAnimator)
+            anim.speed = 1f;
     }
 
     /// <summary>从 Animator 读 Attack 剪辑长度，改动画后不用回来改数字。</summary>
@@ -1064,6 +1145,7 @@ public class PlayerController : MonoBehaviour
         dead = true;
         attackLockEnd = 0f;
         attackBufferedUntil = 0f;
+        RestoreAttackAnimatorSpeed();
         // 死的时候冲刺必须断掉，否则尸体还会滑一段。
         // 走 EndDash 而不是直接置 false，是为了把「向下冲」临时开的连续检测一并还原回来。
         if (dashing) EndDash();
@@ -1088,6 +1170,8 @@ public class PlayerController : MonoBehaviour
         attackLockEnd = 0f;
         attackReadyAt = 0f;
         attackBufferedUntil = 0f;
+        attackIntervalScale = 1f;
+        RestoreAttackAnimatorSpeed();
         moveX = 0f;
         jumpCount = 0;
         falling = false;
@@ -1140,42 +1224,5 @@ public class PlayerController : MonoBehaviour
         // 下探深度：绿=落地，黄=空中
         Gizmos.DrawLine(new Vector3(b.center.x - w * 0.5f, origin.y - h * 0.5f, 0f),
                         new Vector3(b.center.x - w * 0.5f, b.min.y - groundCheckDistance, 0f));
-    }
-}
-
-/// <summary>
-/// 冲刺残影：出生时复制角色当前的样子，之后自己淡出并销毁。
-/// 只干这一件事，所以跟 PlayerController 放在同一个文件里，不单独占一个脚本文件。
-/// </summary>
-public class DashGhost : MonoBehaviour
-{
-    private SpriteRenderer sr;
-    private Color color;
-    private float life;
-    private float age;
-
-    public void Init(SpriteRenderer sr, Color color, float life)
-    {
-        this.sr = sr;
-        this.color = color;
-        this.life = Mathf.Max(0.02f, life);
-    }
-
-    private void Update()
-    {
-        age += Time.deltaTime;
-        float k = age / life;
-
-        if (k >= 1f)
-        {
-            Destroy(gameObject);
-            return;
-        }
-
-        if (sr == null) return;
-
-        Color c = color;
-        c.a = color.a * (1f - k);
-        sr.color = c;
     }
 }

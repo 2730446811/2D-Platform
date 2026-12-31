@@ -438,18 +438,6 @@ public class EnemySlime : Enemy
         }
     }
 
-    /// <summary>生成后立即锁定最近的存活玩家（洞穴开局索敌用），不等待视线检测。</summary>
-    public void ForceAggro()
-    {
-        provokedUntil = Time.time + 9999f;
-        nextTargetTime = Time.time + 0.5f;
-        chaseCooldownUntil = 0f;
-        unreachableSince = -1f;
-        lastSeenTime = Time.time;
-        target = EnemyTargeting.FindNearestAlive(Center, 10000f, 0f, null);
-        chasing = target != null && EnemyTargeting.IsAlive(target);
-    }
-
     public override void SetGlobalAggroLock(bool enabled)
     {
         if (globalAggroLock == enabled) return;

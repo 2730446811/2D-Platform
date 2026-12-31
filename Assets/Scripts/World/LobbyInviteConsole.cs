@@ -31,6 +31,8 @@ public class LobbyInviteConsole : MonoBehaviour
         }
 
         if (player.IsDead) return;
+        // 任务台面板开着时，不让同一次 F 顺手把游戏模式面板也打开。
+        if (LobbyBoardHud.IsBoardOpen) return;
 
         float distance = Vector2.Distance(player.transform.position, transform.position);
         if (distance > interactRange) return;

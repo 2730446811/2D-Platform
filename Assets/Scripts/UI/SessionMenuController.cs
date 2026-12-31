@@ -31,7 +31,7 @@ public sealed class SessionMenuController : MonoBehaviour
 
     private static bool IsGameScene(string sceneName)
     {
-        return sceneName == "Main" || sceneName == "LobbyRoom" || sceneName == "Mission";
+        return sceneName == "LobbyRoom" || sceneName == "Mission";
     }
 
     private bool IsOnlineSession()

@@ -20,6 +20,22 @@ public sealed class LobbyNpcDialogue : MonoBehaviour
     [SerializeField] private GameObject dialogueRoot;
     [SerializeField] private TMP_Text dialogueText;
 
+    [Header("文案配置")]
+    [Tooltip("被动提示兜底文案：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
+
     [Header("对话内容（每项是一页，可直接在 Inspector 修改）")]
     [SerializeField, TextArea(2, 4)]
     private string[] dialoguePages =
@@ -112,7 +128,7 @@ public sealed class LobbyNpcDialogue : MonoBehaviour
     public void ShowDepartureHint(string message)
     {
         if (talking || dialogueRoot == null) return;
-        if (string.IsNullOrEmpty(message)) message = "去接受下任务再出发吧。";
+        if (string.IsNullOrEmpty(message)) message = TextConfig?.npcDepartureHintFallbackText ?? string.Empty;
 
         if (departureHintShowing && dialogueText != null && dialogueText.text == message)
             return;

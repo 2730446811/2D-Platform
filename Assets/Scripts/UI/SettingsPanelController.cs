@@ -55,6 +55,7 @@ public sealed class SettingsPanelController : MonoBehaviour
     private bool refreshing;
     private bool ownsWorldPause;
     private float timeScaleBeforePause = 1f;
+    private KeybindPanelController keybindPanel;
 
     private void Awake()
     {
@@ -90,6 +91,10 @@ public sealed class SettingsPanelController : MonoBehaviour
         if (mainMenuButton != null)
             mainMenuButton.onClick.AddListener(ReturnToMainMenu);
 
+        keybindPanel = panel.GetComponentInChildren<KeybindPanelController>(true);
+        if (keybindPanel != null)
+            keybindPanel.CloseSilently();
+
         panel.SetActive(false);
     }
 
@@ -114,6 +119,8 @@ public sealed class SettingsPanelController : MonoBehaviour
 
         if (panel.activeInHierarchy)
         {
+            // 按键设置页盖在设置页上时，ESC 由按键页负责“取消改键/返回”，不直接关掉整个设置面板。
+            if (KeybindPanelController.IsAnyOpen) return;
             if (escapePressed || startPressed) Close();
             return;
         }
@@ -150,6 +157,8 @@ public sealed class SettingsPanelController : MonoBehaviour
 
     public void Close()
     {
+        if (keybindPanel != null)
+            keybindPanel.CloseSilently();
         if (panel != null && panel.activeSelf)
         {
             closedFrame = Time.frameCount;

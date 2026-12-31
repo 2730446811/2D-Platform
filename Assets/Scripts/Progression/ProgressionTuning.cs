@@ -41,7 +41,8 @@ public sealed class ProgressionTuning
     [Header("狙击枪基础值（升级加成另算）")]
     [Min(1)] public int baseSniperDamage = 4;
     [Min(0.05f)] public float baseSniperCooldownSeconds = 1.4f;
-    [Min(0.05f)] public float minSniperCooldownSeconds = 0.25f;
+    [Tooltip("狙击枪冷却的安全下限（秒）。默认 0.05 = 最多压到 20 发/秒，防止零冷却无限开火")]
+    [Min(0.05f)] public float minSniperCooldownSeconds = 0.05f;
     [Min(1)] public int baseSniperPierce = 1;
     [Min(0.1f)] public float sniperRange = 32f;
 
@@ -51,12 +52,21 @@ public sealed class ProgressionTuning
         return Mathf.Max(1, baseExperienceForLevel + Mathf.Max(0, level - 1) * experienceGrowthPerLevel);
     }
 
-    public float EffectiveSniperCooldown(float upgradePercent)
+    /// <summary>把一次“攻击间隔 -X%”作用到当前间隔倍率上：按当前值乘算，不与其它来源相加。</summary>
+    public static float ApplyIntervalReduction(float currentIntervalMultiplier, float reductionPercent)
+    {
+        float current = Mathf.Clamp(currentIntervalMultiplier, 0f, 1f);
+        float percent = Mathf.Clamp(reductionPercent, 0f, 100f);
+        return current * (1f - percent / 100f);
+    }
+
+    /// <summary>传入最终间隔倍率（1 = 原速，越小越快），换算成受安全下限保护的狙击冷却秒数。</summary>
+    public float EffectiveSniperCooldown(float intervalMultiplier)
     {
         float baseCooldown = Mathf.Max(0.05f, baseSniperCooldownSeconds);
         float floor = Mathf.Clamp(minSniperCooldownSeconds, 0.05f, baseCooldown);
-        float percent = Mathf.Clamp(upgradePercent, 0f, 90f);
-        return Mathf.Max(floor, baseCooldown * (1f - percent / 100f));
+        float multiplier = Mathf.Clamp(intervalMultiplier, 0f, 1f);
+        return Mathf.Max(floor, baseCooldown * multiplier);
     }
 
     public float EffectiveSniperRange => Mathf.Max(0.1f, sniperRange);

@@ -37,6 +37,11 @@ public sealed class NetworkEnemy : NetworkBehaviour
     private readonly NetworkVariable<bool> facingLeft = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
+    // 怪物实际最大生命可能由场景根对象 MonsterSettings 覆盖，和预制体默认值不同；
+    // 同步给客户端，保证受击反馈与飘字上限一致。客户端不跑 AI，其他数值不需要同步。
+    private readonly NetworkVariable<int> maxHpSync = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
     private void Awake()
     {
         enemy = GetComponent<Enemy>();
@@ -58,6 +63,7 @@ public sealed class NetworkEnemy : NetworkBehaviour
         }
 
         facingLeft.OnValueChanged += HandleFacingChanged;
+        maxHpSync.OnValueChanged += HandleMaxHpChanged;
 
         if (IsServer)
         {
@@ -68,8 +74,14 @@ public sealed class NetworkEnemy : NetworkBehaviour
             lastDamageSource = DamageSource.Other;
             lastAttackerClientId = ulong.MaxValue;
             facingLeft.Value = visual != null && visual.flipX;
+            int serverMaxHp = enemy != null ? Mathf.Max(1, enemy.MaxHp) : 1;
+            if (maxHpSync.Value != serverMaxHp)
+                maxHpSync.Value = serverMaxHp;
             return;
         }
+
+        if (enemy != null && maxHpSync.Value > 0)
+            enemy.ApplySyncedMaxHp(maxHpSync.Value, true);
 
         // 客户端保留渲染、碰撞体和 NetworkAnimator，但不再运行 Enemy/EnemySlime。
         enemy.enabled = false;
@@ -81,7 +93,6 @@ public sealed class NetworkEnemy : NetworkBehaviour
         }
 
         ApplyFacing(facingLeft.Value);
-        Debug.Log($"[NetworkEnemy] 客户端已接管 {name}：Enemy.enabled={enemy.enabled}, BodyType={body?.bodyType}", this);
     }
 
     public override void OnNetworkDespawn()
@@ -89,6 +100,7 @@ public sealed class NetworkEnemy : NetworkBehaviour
         if (enemy != null)
             enemy.Died -= HandleEnemyDied;
         facingLeft.OnValueChanged -= HandleFacingChanged;
+        maxHpSync.OnValueChanged -= HandleMaxHpChanged;
         remoteFlashUntil = 0f;
         base.OnNetworkDespawn();
 
@@ -144,6 +156,13 @@ public sealed class NetworkEnemy : NetworkBehaviour
     private void HandleFacingChanged(bool previous, bool current)
     {
         ApplyFacing(current);
+    }
+
+    private void HandleMaxHpChanged(int previous, int current)
+    {
+        if (IsServer || enemy == null || current <= 0) return;
+        // 初始值若晚于 OnNetworkSpawn 才到（0 -> N），需要补满一次；运行中改上限只夹紧当前血量。
+        enemy.ApplySyncedMaxHp(current, previous <= 0);
     }
 
     private void ApplyFacing(bool left)
@@ -256,6 +275,7 @@ public sealed class NetworkEnemy : NetworkBehaviour
         EnemyLoot loot = GetComponent<EnemyLoot>();
         NetworkManager manager = NetworkManager.Singleton;
         ulong target = lastAttackerClientId;
+        if (target == ulong.MaxValue) return;   // 地刺等环境击杀：不记给玩家，也不掉金币
 
         bool connected = false;
         if (manager != null && manager.IsListening && target != ulong.MaxValue)

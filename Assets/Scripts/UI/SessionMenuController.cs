@@ -1,5 +1,4 @@
 using System.Collections;
-using TMPro;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -17,12 +16,16 @@ public sealed class SessionMenuController : MonoBehaviour
     public bool IsOpen => isOpen;
 
     [SerializeField] private GameObject panel;
-    [SerializeField] private TextMeshProUGUI titleText;
-    [SerializeField] private TextMeshProUGUI modeText;
     [SerializeField] private Button resumeButton;
     [SerializeField] private Button settingsButton;
     [SerializeField] private Button mainMenuButton;
     [SerializeField] private Button quitButton;
+
+    [Header("返回主菜单黑屏")]
+    [Tooltip("黑幕淡出 / 淡入时长（秒），使用不受暂停影响的时间。")]
+    [SerializeField, Min(0.05f)] private float fadeDuration = 0.25f;
+    [Tooltip("SessionMenu 根 Canvas 下的全屏黑幕 CanvasGroup，由预制体绑定。")]
+    [SerializeField] private CanvasGroup fadeCanvasGroup;
 
     private bool isOpen;
     private bool returning;
@@ -32,12 +35,6 @@ public sealed class SessionMenuController : MonoBehaviour
     private static bool IsGameScene(string sceneName)
     {
         return sceneName == "LobbyRoom" || sceneName == "Mission";
-    }
-
-    private bool IsOnlineSession()
-    {
-        NetworkManager manager = NetworkManager.Singleton;
-        return manager != null && manager.IsListening;
     }
 
     private void Awake()
@@ -61,6 +58,12 @@ public sealed class SessionMenuController : MonoBehaviour
 
         SceneManager.sceneLoaded += HandleSceneLoaded;
         if (panel != null) panel.SetActive(false);
+        if (fadeCanvasGroup != null)
+        {
+            fadeCanvasGroup.alpha = 0f;
+            fadeCanvasGroup.interactable = false;
+            fadeCanvasGroup.blocksRaycasts = false;
+        }
     }
 
     private void OnDestroy()
@@ -85,27 +88,6 @@ public sealed class SessionMenuController : MonoBehaviour
         // 旧的暂停面板不再由按键打开，避免 ESC 与商店/背包抢输入。
         // 这里只负责把可能残留的旧面板收掉。
         if (isOpen || panel.activeSelf) CloseMenu();
-    }
-
-    private void OpenMenu()
-    {
-        if (panel == null || isOpen) return;
-
-        isOpen = true;
-        panel.SetActive(true);
-
-        bool online = IsOnlineSession();
-        ownsTimeScale = !online;
-        if (ownsTimeScale)
-        {
-            timeScaleBeforePause = Time.timeScale;
-            Time.timeScale = 0f;
-        }
-
-        if (titleText != null)
-            titleText.text = online ? "游戏菜单（联机）" : "游戏已暂停";
-        if (modeText != null)
-            modeText.text = online ? "联机进行中：世界不会暂停" : "按 ESC 或点下方按钮继续";
     }
 
     /// <summary>打开当前场景里真实摆好的设置面板（SettingHost / SettingsPanelController）。</summary>
@@ -143,6 +125,10 @@ public sealed class SessionMenuController : MonoBehaviour
         {
             returning = false;
             IsReturningToMainMenu = false;
+
+            // 从游戏内返回主菜单时，黑幕会跨场景保留；主菜单显示后淡入揭示画面。
+            if (fadeCanvasGroup != null && fadeCanvasGroup.alpha > 0.001f)
+                StartCoroutine(FadeTo(0f));
         }
 
         if (isOpen || (panel != null && panel.activeSelf))
@@ -178,12 +164,15 @@ public sealed class SessionMenuController : MonoBehaviour
         Time.timeScale = 1f;
         if (panel != null) panel.SetActive(false);
 
-        // 先让菜单按钮的这次点击完全结束，再 Shutdown 和换场景。
+        // 先让菜单按钮的这次点击完全结束，再用黑幕盖住整个画面，避免断线/销毁网络对象时闪回场景。
         yield return null;
+        yield return FadeTo(1f);
 
         NetworkManager manager = NetworkManager.Singleton;
         if (manager != null && manager.IsListening)
         {
+            // 房主 Shutdown 会通知所有客户端断开；客户端收到断线回调后也走本流程黑屏回主菜单。
+            // 客户端主动返回时只断开自己，房主和其他玩家继续游戏。
             manager.Shutdown();
 
             // 给连接断开通知与 NetworkSceneManager 一点收尾时间；最多等 3 秒。
@@ -204,6 +193,34 @@ public sealed class SessionMenuController : MonoBehaviour
         // LobbyRoom 会被 MissionRunTracker 的 sceneLoaded 当作撤离成功。
         MissionRunTracker.AbortCurrentRun();
         SceneManager.LoadScene("MainMenu");
+    }
+
+    /// <summary>全屏黑幕淡出 / 淡入；只改 CanvasGroup 透明度，不生成任何 UI。</summary>
+    private IEnumerator FadeTo(float targetAlpha)
+    {
+        if (fadeCanvasGroup == null) yield break;
+
+        if (targetAlpha > 0.01f)
+        {
+            fadeCanvasGroup.interactable = false;
+            fadeCanvasGroup.blocksRaycasts = true;
+        }
+
+        float startAlpha = fadeCanvasGroup.alpha;
+        float duration = Mathf.Max(0.05f, fadeDuration);
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            fadeCanvasGroup.alpha = Mathf.Lerp(startAlpha, targetAlpha, t);
+            yield return null;
+        }
+
+        fadeCanvasGroup.alpha = targetAlpha;
+        fadeCanvasGroup.interactable = false;
+        if (targetAlpha <= 0.01f)
+            fadeCanvasGroup.blocksRaycasts = false;
     }
 
     /// <summary>供新的游戏内统一菜单的“退出游戏”按钮调用。</summary>

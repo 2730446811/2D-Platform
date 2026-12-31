@@ -71,7 +71,6 @@ public class MainMenuController : MonoBehaviour
             yield break;
         }
 
-        Debug.Log("[MainMenuController] 读取存档：单人 Host 已启动，准备直接进入 Mission。", this);
 
         // StartHost 返回后等一帧，让 NGO 完成 Host 客户端的连接和玩家生成，再切任务场景。
         float deadline = Time.realtimeSinceStartup + 8f;
@@ -104,6 +103,17 @@ public class MainMenuController : MonoBehaviour
             yield return null;
             SceneManager.LoadScene(lobbySceneName);
         }
+    }
+
+    /// <summary>主菜单“退出游戏”按钮：编辑器里停止 Play，打包后正常关闭游戏。</summary>
+    public void QuitGame()
+    {
+        Time.timeScale = 1f;
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
     }
 
     private bool CanOpenLobby()

@@ -5,7 +5,7 @@ using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 /// <summary>
-/// 任务内的补给 HUD（金币同步、生命/法力药水、法力条、等级经验条、提示与战斗暗角）。
+/// 任务内的补给 HUD（金币同步、生命/法力药水快捷键、等级经验条、临近升级提示与战斗暗角）。
 /// 全部显示对象都在 Mission / LobbyRoom 场景里预先摆好；脚本只读取本地 NetworkPlayer 的同步值并更新文字、填充条与透明度，不在运行时创建界面或贴图。
 /// 场景里找不到本地 NetworkPlayer 时整块隐藏，所以直接 Play Mission（离线基线）不会显示空的补给栏。
 /// </summary>
@@ -13,6 +13,7 @@ using UnityEngine.UI;
 public sealed class SupplyHud : MonoBehaviour
 {
     private const float CriticalHealthFraction = 0.34f;
+    private const float NearLevelUpHintDuration = 2f;
 
     // 旧三标签菜单已停用。保留只读属性，避免其他面板里的旧互斥判断改漏后报错。
     public static bool IsShopOpen => false;
@@ -24,27 +25,58 @@ public sealed class SupplyHud : MonoBehaviour
     [Header("补给条（场景里预先摆好的 UGUI）")]
     [SerializeField] private GameObject hudRoot;
     [SerializeField] private TMP_Text healthPotionText;
-    [SerializeField] private TMP_Text manaPotionText;
-    [SerializeField] private Image manaFillImage;
-    [SerializeField] private TMP_Text manaValueText;
 
     [Header("等级经验条（底部）")]
     [SerializeField] private GameObject experienceBarRoot;
     [SerializeField] private Image experienceFillImage;
     [SerializeField] private TMP_Text experienceText;
 
+    [Header("临近升级提示（底部经验条上方）")]
+    [SerializeField] private GameObject nearLevelUpHintRoot;
+    [Tooltip("经验进度达到该比例时显示“即将升级！”，默认 0.8 即 80% 经验。")]
+    [SerializeField, Range(0.5f, 0.99f)] private float nearLevelUpProgressThreshold = 0.8f;
+
     [Header("提示与战斗反馈")]
     [SerializeField] private TMP_Text statusText;
     [SerializeField] private TMP_Text noticeText;
     [SerializeField] private Image vignetteImage;
 
+    [Header("文案配置")]
+    [Tooltip("补给 HUD 所有玩家可见说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
+
     private NetworkPlayer local;
     private string notice = "";
     private float noticeUntil;
+    private bool nearLevelUpHintShown;
+    private float nearLevelUpHintHideTime;
+
+    // HUD 文字缓存：只有显示内容真的变化时才重新拼字符串，避免每帧产生小字符串垃圾。
+    private int cachedHealthPotionCount = int.MinValue;
+    private int cachedLevel = int.MinValue;
+    private int cachedExperience = int.MinValue;
+    private int cachedRequiredExperience = int.MinValue;
+    private int cachedStatusKind = -1;
+    private int cachedStatusTenths = int.MinValue;
+    private int cachedStatusRequiredTenths = int.MinValue;
 
     private void Awake()
     {
         if (Instance == null || Instance == this) Instance = this;
+        if (TextConfig == null)
+            Debug.LogWarning("[SupplyHud] 未找到 Assets/Resources/Config/GameTextConfig.asset，补给 HUD 文字将不会显示。", this);
         ApplyVisibility(false);
     }
 
@@ -110,6 +142,13 @@ public sealed class SupplyHud : MonoBehaviour
     {
         if (hudRoot != null && hudRoot.activeSelf != visible) hudRoot.SetActive(visible);
         if (experienceBarRoot != null && experienceBarRoot.activeSelf != visible) experienceBarRoot.SetActive(visible);
+        if (!visible && nearLevelUpHintRoot != null && nearLevelUpHintRoot.activeSelf)
+            nearLevelUpHintRoot.SetActive(false);
+        if (!visible)
+        {
+            nearLevelUpHintShown = false;
+            nearLevelUpHintHideTime = 0f;
+        }
         if (statusText != null && !visible) statusText.alpha = 0f;
         if (noticeText != null && !visible) noticeText.alpha = 0f;
         if (vignetteImage != null && !visible) vignetteImage.enabled = false;
@@ -117,47 +156,120 @@ public sealed class SupplyHud : MonoBehaviour
 
     private void RefreshMissionHud()
     {
-        if (healthPotionText != null)
-            healthPotionText.text = "×" + local.HealthPotionCount + "  [E]";
-        if (manaPotionText != null)
-            manaPotionText.text = "×" + local.ManaPotionCount + "  [G]";
-
-        float manaFraction = local.MaxMana > 0f ? Mathf.Clamp01(local.Mana / local.MaxMana) : 0f;
-        if (manaFillImage != null) manaFillImage.fillAmount = manaFraction;
-        if (manaValueText != null)
-            manaValueText.text = Mathf.CeilToInt(local.Mana) + "/" + Mathf.CeilToInt(local.MaxMana);
-
+        GameTextConfig cfg = TextConfig;
+        if (healthPotionText != null && local.HealthPotionCount != cachedHealthPotionCount)
+        {
+            cachedHealthPotionCount = local.HealthPotionCount;
+            healthPotionText.text = FormatText(cfg?.supplyHealthPotionSlotFormat, cachedHealthPotionCount);
+        }
         int level = Mathf.Max(1, local.SharedLevel);
         int experience = Mathf.Max(0, local.SharedExperienceInLevel);
         int required = Mathf.Max(1, local.SharedExperienceToNextLevel);
+        float experienceFraction = Mathf.Clamp01((float)experience / required);
         if (experienceFillImage != null)
-            experienceFillImage.fillAmount = Mathf.Clamp01((float)experience / required);
-        if (experienceText != null)
-            experienceText.text = "等级 " + level + "   经验 " + experience + " / " + required;
+            experienceFillImage.fillAmount = experienceFraction;
+        if (experienceText != null &&
+            (level != cachedLevel || experience != cachedExperience || required != cachedRequiredExperience))
+        {
+            cachedLevel = level;
+            cachedExperience = experience;
+            cachedRequiredExperience = required;
+            experienceText.text = FormatText(cfg?.supplyLevelExperienceFormat, level, experience, required);
+        }
 
-        RefreshStatus();
+        RefreshNearLevelUpHint(experienceFraction);
+        RefreshStatus(cfg);
         RefreshNotice();
         RefreshCombatVignette();
     }
 
-    private void RefreshStatus()
+    /// <summary>
+    /// 经验达到阈值且当前没有待选升级时，显示场景里预先摆好的“即将升级！”提示；
+    /// 每次触发只显示 2 秒，升级三选一出现或离开条件后立刻收起。
+    /// </summary>
+    private void RefreshNearLevelUpHint(float experienceFraction)
+    {
+        if (nearLevelUpHintRoot == null) return;
+
+        float threshold = Mathf.Clamp(nearLevelUpProgressThreshold, 0.5f, 0.99f);
+        bool nearLevelUp = local != null && local.IsOwner && !local.IsDowned &&
+                           !local.HasPendingUpgradeOffer &&
+                           experienceFraction >= threshold &&
+                           experienceFraction < 1f;
+
+        if (!nearLevelUp)
+        {
+            nearLevelUpHintShown = false;
+            nearLevelUpHintHideTime = 0f;
+            if (nearLevelUpHintRoot.activeSelf)
+                nearLevelUpHintRoot.SetActive(false);
+            return;
+        }
+
+        if (!nearLevelUpHintShown)
+        {
+            nearLevelUpHintShown = true;
+            nearLevelUpHintHideTime = Time.unscaledTime + NearLevelUpHintDuration;
+        }
+
+        bool show = Time.unscaledTime < nearLevelUpHintHideTime;
+        if (nearLevelUpHintRoot.activeSelf != show)
+            nearLevelUpHintRoot.SetActive(show);
+    }
+
+    private void RefreshStatus(GameTextConfig cfg)
     {
         if (statusText == null) return;
 
+        bool downed = local.IsDowned;
+        bool beingRevived = downed && local.ReviveRescuerClientId >= 0;
+        bool reviveCandidate = !downed && local.LocalReviveCandidateClientId != ulong.MaxValue;
+        int statusKind = beingRevived ? 2 : (downed ? 1 : (reviveCandidate ? 3 : 0));
+        int tenths = statusKind == 0 ? 0 : Mathf.RoundToInt(local.ReviveProgress * 10f);
+        int requiredTenths = statusKind == 0 ? 0 : Mathf.RoundToInt(local.ReviveRequiredSeconds * 10f);
+
+        // 倒地/救人提示按 0.1 秒精度刷新，状态和显示精度没变时不重复拼字符串。
+        if (statusKind == cachedStatusKind && tenths == cachedStatusTenths &&
+            requiredTenths == cachedStatusRequiredTenths)
+            return;
+
+        cachedStatusKind = statusKind;
+        cachedStatusTenths = tenths;
+        cachedStatusRequiredTenths = requiredTenths;
+
         string status = "";
-        if (local.IsDowned)
+        if (beingRevived)
         {
-            status = local.ReviveRescuerClientId >= 0
-                ? "你已倒地，队友正在救你：" + local.ReviveProgress.ToString("0.0") + " / " + local.ReviveRequiredSeconds.ToString("0.0") + " 秒"
-                : "你已倒地：等待队友靠近并按住 F 救起。全部倒地会失败。";
+            status = FormatText(cfg?.supplyStatusBeingRevivedFormat,
+                local.ReviveProgress.ToString("0.0"),
+                local.ReviveRequiredSeconds.ToString("0.0"));
         }
-        else if (local.LocalReviveCandidateClientId != ulong.MaxValue)
+        else if (downed)
         {
-            status = "附近有倒地的队友：靠近并按住 F 约 " + local.ReviveRequiredSeconds.ToString("0.0") + " 秒。";
+            status = cfg?.supplyStatusDownedText ?? string.Empty;
+        }
+        else if (reviveCandidate)
+        {
+            status = FormatText(cfg?.supplyStatusReviveCandidateFormat,
+                local.ReviveRequiredSeconds.ToString("0.0"));
         }
 
         statusText.text = status;
         statusText.alpha = string.IsNullOrEmpty(status) ? 0f : 1f;
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (System.FormatException)
+        {
+            Debug.LogWarning("[SupplyHud] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
+        }
     }
 
     private void RefreshNotice()

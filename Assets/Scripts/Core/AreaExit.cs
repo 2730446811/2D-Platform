@@ -174,8 +174,6 @@ public class AreaExit : MonoBehaviour
         {
             countingDown = true;
             remaining = Mathf.Max(0.1f, countdownSeconds);
-            Debug.Log("[AreaExit] 联机全员到齐（" + arrived + "/" + players.Length + "），开始 "
-                + remaining.ToString("0.0") + " 秒读秒。", this);
         }
 
         remaining -= Time.deltaTime;
@@ -200,7 +198,6 @@ public class AreaExit : MonoBehaviour
             targetLightIntensity);
         used = true;
         teleporting = false;
-        Debug.Log("[AreaExit] 联机全员到齐，房主已广播全队传送到 " + targetSpawn.position, this);
     }
 
     /// <summary>玩家在倒计时中离开集合区、死亡或组件被停用时调用。</summary>

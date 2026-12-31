@@ -1,6 +1,6 @@
 /// <summary>
-/// 成就 ID 与展示文案的唯一来源。ID 一旦发布不要再改，以免本地已解锁记录失效。
-/// 这一层是纯 C#，不依赖 UnityEngine，方便用控制台冒烟测试。
+/// 成就 ID 的唯一来源。ID 一旦发布不要再改，以免本地已解锁记录失效。
+/// 展示用的标题和说明统一放在 GameTextConfig（按 All 的顺序一一对应），这里只保留 ID。
 /// </summary>
 public static class AchievementIds
 {
@@ -16,28 +16,4 @@ public static class AchievementIds
         FourPlayerSquad,
         MissionComplete
     };
-
-    public static string GetTitle(string id)
-    {
-        switch (id)
-        {
-            case FirstBlood: return "第一滴血";
-            case TeamPlayer: return "并肩作战";
-            case FourPlayerSquad: return "四人同行";
-            case MissionComplete: return "凯旋而归";
-            default: return id ?? string.Empty;
-        }
-    }
-
-    public static string GetDescription(string id)
-    {
-        switch (id)
-        {
-            case FirstBlood: return "击杀第一个敌人";
-            case TeamPlayer: return "与至少一名队友一起完成任务";
-            case FourPlayerSquad: return "四人满员一起完成任务";
-            case MissionComplete: return "完成一次任务";
-            default: return string.Empty;
-        }
-    }
 }

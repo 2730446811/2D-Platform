@@ -46,7 +46,7 @@ public readonly struct LanRoomQueryResult
 
     public static LanRoomQueryResult Failure(string error)
     {
-        return new LanRoomQueryResult(false, Array.Empty<LanRoomInfo>(), error ?? "未知错误。");
+        return new LanRoomQueryResult(false, Array.Empty<LanRoomInfo>(), error ?? LanRoomDirectory.UnknownErrorText);
     }
 }
 
@@ -60,6 +60,18 @@ public static class LanRoomDirectory
     public const int DefaultDiscoveryPort = 47777;
     public const string QueryText = "DSH_ROOM_QUERY_V1";
     public const string AnnouncementPrefix = "DSH_ROOM_V1|";
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private static GameTextConfig TextConfig
+    {
+        get
+        {
+            GameTextConfig config = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(config);
+        }
+    }
+
+    internal static string UnknownErrorText => TextConfig?.lanErrorUnknown ?? string.Empty;
 
     public static async Task<LanRoomQueryResult> QueryAsync(
         int discoveryPort = DefaultDiscoveryPort,
@@ -67,7 +79,7 @@ public static class LanRoomDirectory
         CancellationToken cancellationToken = default)
     {
         if (discoveryPort < 1 || discoveryPort > 65535)
-            return LanRoomQueryResult.Failure("房间发现端口无效。");
+            return LanRoomQueryResult.Failure(TextConfig?.lanErrorInvalidDiscoveryPort);
         if (timeoutMilliseconds < 100)
             timeoutMilliseconds = 100;
 
@@ -84,11 +96,18 @@ public static class LanRoomDirectory
             byte[] request = Encoding.UTF8.GetBytes(QueryText);
             int sent = 0;
             string firstSendError = null;
-            IPEndPoint[] targets =
+            var targets = new List<IPEndPoint>
             {
                 new IPEndPoint(IPAddress.Loopback, discoveryPort),
                 new IPEndPoint(IPAddress.Broadcast, discoveryPort)
             };
+            // 多网卡电脑只发 255.255.255.255 时可能走错网卡，补上每块网卡的定向广播地址。
+            foreach (IPAddress subnetBroadcast in LanNetworkUtility.GetSubnetBroadcastAddresses())
+            {
+                if (subnetBroadcast == null || IPAddress.Broadcast.Equals(subnetBroadcast)) continue;
+                var endpoint = new IPEndPoint(subnetBroadcast, discoveryPort);
+                if (!targets.Contains(endpoint)) targets.Add(endpoint);
+            }
 
             foreach (IPEndPoint target in targets)
             {
@@ -104,7 +123,7 @@ public static class LanRoomDirectory
             }
 
             if (sent == 0)
-                return LanRoomQueryResult.Failure(firstSendError ?? "无法发送房间查询。");
+                return LanRoomQueryResult.Failure(firstSendError ?? TextConfig?.lanErrorSendQueryFailed);
 
             DateTime deadlineUtc = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
 
@@ -154,7 +173,7 @@ public static class LanRoomDirectory
         }
         catch (OperationCanceledException)
         {
-            return LanRoomQueryResult.Failure("已取消。");
+            return LanRoomQueryResult.Failure(TextConfig?.lanErrorCancelled);
         }
         catch (Exception ex)
         {
@@ -186,11 +205,16 @@ public static class LanRoomDirectory
                 return false;
 
             parsed.roomId = parsed.roomId.Trim();
+            GameTextConfig cfg = TextConfig;
             parsed.roomName = string.IsNullOrWhiteSpace(parsed.roomName)
-                ? "未命名房间"
+                ? (cfg?.lanDefaultRoomName ?? string.Empty)
                 : parsed.roomName.Trim();
-            parsed.hostName = string.IsNullOrWhiteSpace(parsed.hostName) ? "未知房主" : parsed.hostName.Trim();
-            parsed.missionName = string.IsNullOrWhiteSpace(parsed.missionName) ? "未选任务" : parsed.missionName.Trim();
+            parsed.hostName = string.IsNullOrWhiteSpace(parsed.hostName)
+                ? (cfg?.lanDefaultHostName ?? string.Empty)
+                : parsed.hostName.Trim();
+            parsed.missionName = string.IsNullOrWhiteSpace(parsed.missionName)
+                ? (cfg?.lanDefaultMissionName ?? string.Empty)
+                : parsed.missionName.Trim();
 
             if (parsed.maxPlayers < 1) parsed.maxPlayers = 4;
             if (parsed.playerCount < 0) parsed.playerCount = 0;

@@ -77,11 +77,6 @@ public class CoinItem : MonoBehaviour
     [Tooltip("拾取后销毁。以后做对象池就关掉它，改成 SetActive(false) 复用，省 GC")]
     public bool destroyOnPickup = true;
 
-    // ───────────────────────────── ⑤ 调试 ─────────────────────────────
-    [Header("⑤ 调试 Debug")]
-    [Tooltip("拾取时在 Console 打一行（数值、剩余总数），排查「碰了没反应」时打开")]
-    public bool debugLog;
-
     // ───────────────────────────── 状态 ─────────────────────────────
     private bool picked;              // 已经捡过了，防止一帧内触发两次
     private bool magnetized;          // 正在被吸（此时刚体是 Kinematic，脚本在手动搬位置）
@@ -365,9 +360,6 @@ public class CoinItem : MonoBehaviour
             AudioSource.PlayClipAtPoint(pickupClip, transform.position, clipVolume);
         else
             GameAudio.PlaySfx(SfxId.CoinPickup, 0.62f, 1f);
-
-        if (debugLog)
-            Debug.Log($"[CoinItem] 拾取 {value}，当前总数 {CoinUI.TotalCoins}", this);
 
         if (animRoutine != null) StopCoroutine(animRoutine);
         animRoutine = StartCoroutine(CollectRoutine());

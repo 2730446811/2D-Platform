@@ -1,5 +1,4 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 /// <summary>
 /// 玩家生命值：扣血、无敌帧、受击闪烁、死亡。
@@ -32,11 +31,6 @@ public class PlayerHealth : MonoBehaviour, IDamageable
 
     [Tooltip("受击时是否播 Hit 动画（Animator 里有 Hit 触发器才会生效）")]
     public bool playHitAnim = true;
-
-    // ───────────────────────────── ③ 调试 ─────────────────────────────
-    [Header("③ 调试 Debug")]
-    [Tooltip("勾上后按 F9 自伤 1 点，方便单独测受击和无敌帧（E 已让给血瓶）")]
-    public bool debugKeyHurt = true;
 
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private PlayerController pc;
@@ -91,14 +85,6 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         networkPlayer = GetComponent<NetworkPlayer>();
 
         hp = MaxHp;
-    }
-
-    private void Update()
-    {
-        if (!debugKeyHurt || IsDead) return;
-
-        var kb = Keyboard.current;
-        if (kb != null && kb.f9Key.wasPressedThisFrame) TakeDamage(1, transform.position);
     }
 
     // 用 LateUpdate：等 PlayerController 每帧改完朝向再决定要不要隐藏，避免闪烁被覆盖
@@ -215,6 +201,18 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 服务器不经过无敌帧/华尔兹/复活甲直接写死：只给 C4 未撤离爆炸用。
+    /// 客户端仍通过 HealthAppliedRpc 收到 died=true 后正常播放死亡表现。
+    /// </summary>
+    internal void ServerKillIgnoreSaves()
+    {
+        hp = 0;
+        invincibleUntil = 0f;
+        if (IsLocalOwner && pc != null)
+            pc.Die();
     }
 
     /// <summary>服务器广播扣血结果后，每个客户端把自己这份血量镜像到新值；只有 Owner 播表现。</summary>

@@ -275,6 +275,14 @@ MonoBehaviour:
   clearance: 0.12
   avoidLookAhead: 0.25
   wallCheckDistance: 0.12
+  enablePathAvoidance: 1
+  pathCellSize: 0.75
+  pathAgentRadius: 0.55
+  pathRepathInterval: 0.35
+  pathSnapRadius: 3
+  pathSearchPadding: 8
+  pathWaypointTolerance: 0.28
+  drawPathGizmo: 0
 --- !u!114 &1274846952465318227
 MonoBehaviour:
   m_ObjectHideFlags: 0

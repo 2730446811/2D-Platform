@@ -2,6 +2,8 @@ using System;
 using TMPro;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
@@ -51,24 +53,24 @@ public sealed class LobbyBoardHud : MonoBehaviour
     public Button acceptButton;
     public TMP_Text acceptButtonLabel;
 
-    [Header("任务内容（直接在 Inspector 改，不用动代码）")]
-    public string questTitle = "肃清营地";
-    [TextArea(2, 4)] public string questDescription = "营地遭到袭击。清场 A 区、在 B 区完成拦截、炸毁 C 区洞穴，并带全队撤离。";
-    public string[] questObjectives =
-    {
-        "清场 A 区营地",
-        "完成 B 区拦截",
-        "炸毁 C 区洞穴",
-        "全员成功撤离",
-    };
+    [Header("任务奖励")]
     public int questRewardGold = 50;
 
-    [Header("任务状态文字（可直接改）")]
-    public string notAcceptedText = "未接受";
-    public string acceptedText = "已接受 · 前往右侧撤离舱出发";
-    public string inProgressFormat = "进行中 {0}/{1}";
-    public string completedText = "已完成";
-    public string hostOnlyHint = "等待房主接受";
+    [Header("文案配置")]
+    [Tooltip("大厅任务台所有玩家可见说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
 
     [Header("标签选中效果（以场景里标签文字原色为基准）")]
     [Tooltip("未选中标签相对场景原色的亮度系数；设为 1 则完全不改场景颜色。")]
@@ -76,12 +78,6 @@ public sealed class LobbyBoardHud : MonoBehaviour
 
     [Header("成长页行映射（只填对应关系；名称/说明写在场景文本里，代码不覆盖）")]
     public StatRow[] rows = new StatRow[0];
-
-    [Header("成长页动态文字模板（只填数值部分）")]
-    public string statLevelFormat = "Lv.{0}/{1}";
-    public string statBonusFormat = "（当前 +{0}）";
-    public string upgradeButtonFormat = "升级  -{0} 金币";
-    public string maxLevelButtonText = "已满级";
 
     private NetworkPlayer localNetworkPlayer;
     private PlayerController offlineLocal;
@@ -109,6 +105,8 @@ public sealed class LobbyBoardHud : MonoBehaviour
     {
         CaptureSceneVisualBases();
         BindListeners();
+        if (TextConfig == null)
+            Debug.LogWarning("[LobbyBoardHud] 未找到 Assets/Resources/Config/GameTextConfig.asset，任务台说明文案将不会显示。", this);
         if (rootPanel != null)
             rootPanel.SetActive(false);
     }
@@ -225,7 +223,7 @@ public sealed class LobbyBoardHud : MonoBehaviour
                 return;
             }
 
-            if (GameInput.Interact.WasPressedThisFrame() || GameInput.Cancel.WasPressedThisFrame())
+            if (ShouldClosePanelFrom(GameInput.Interact) || ShouldClosePanelFrom(GameInput.Cancel))
                 CloseBoard();
             return;
         }
@@ -235,9 +233,26 @@ public sealed class LobbyBoardHud : MonoBehaviour
         if (LobbyInvitePanel.IsAnyOpen || LobbyInvitePanel.WasClosedThisFrame) return;
         if (localNetworkPlayer != null && localNetworkPlayer.IsDowned) return;
         if (!GameInput.Interact.WasPressedThisFrame()) return;
+        if (IsPointerOverUi() && GameInput.WasPointerPress(GameInput.Interact)) return;
         if (!IsNearMissionBoard()) return;
 
         OpenBoard();
+    }
+
+    /// <summary>
+    /// 面板打开时：键盘主动按交互/取消键照常关闭；
+    /// 如果这个动作被玩家改绑到鼠标键，而鼠标正点在任务台 UI 上，这一下应当留给按钮，不关面板。
+    /// </summary>
+    private static bool ShouldClosePanelFrom(InputAction action)
+    {
+        if (!action.WasPressedThisFrame()) return false;
+        if (!GameInput.WasPointerPress(action)) return true;
+        return !IsPointerOverUi();
+    }
+
+    private static bool IsPointerOverUi()
+    {
+        return EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
     }
 
     private void ResolveLocalPlayer()
@@ -337,6 +352,7 @@ public sealed class LobbyBoardHud : MonoBehaviour
 
         RefreshQuestPage();
 
+        GameTextConfig cfg = TextConfig;
         if (rows == null) return;
         for (int i = 0; i < rows.Length; i++)
         {
@@ -351,15 +367,19 @@ public sealed class LobbyBoardHud : MonoBehaviour
             bool maxed = level >= definition.MaxLevel;
 
             if (row.levelText != null)
-                row.levelText.text = string.Format(statLevelFormat, level, definition.MaxLevel);
+                row.levelText.text = FormatText(cfg?.lobbyStatLevelFormat, level, definition.MaxLevel);
             if (row.bonusText != null)
-                row.bonusText.text = string.Format(statBonusFormat, level * definition.AmountPerLevel);
+            {
+                string valueText = (level * definition.AmountPerLevel).ToString();
+                if (definition.IsPercent) valueText += "%";
+                row.bonusText.text = FormatText(cfg?.lobbyStatBonusFormat, valueText);
+            }
             if (row.upgradeButton != null)
                 row.upgradeButton.interactable = !maxed && PlayerProfile.Gold >= definition.CostAtLevel(level);
             if (row.upgradeLabel != null)
                 row.upgradeLabel.text = maxed
-                    ? maxLevelButtonText
-                    : string.Format(upgradeButtonFormat, definition.CostAtLevel(level));
+                    ? (cfg?.lobbyStatMaxedButtonText ?? string.Empty)
+                    : FormatText(cfg?.lobbyStatUpgradeButtonFormat, definition.CostAtLevel(level));
         }
     }
 
@@ -367,45 +387,50 @@ public sealed class LobbyBoardHud : MonoBehaviour
     {
         QuestSession session = QuestSession.Instance;
         QuestState state = session != null ? session.State : new QuestState();
+        GameTextConfig cfg = TextConfig;
 
         if (questTitleText != null)
-            questTitleText.text = questTitle + "    奖励 " + questRewardGold + " 金币";
+            questTitleText.text = FormatText(cfg?.lobbyQuestHeaderFormat, cfg?.lobbyQuestTitle, questRewardGold);
 
         if (questBodyText != null)
         {
-            System.Text.StringBuilder builder = new System.Text.StringBuilder();
-            builder.Append(questDescription).Append("\n\n目标：\n");
-            if (questObjectives != null)
+            System.Text.StringBuilder objectivesBuilder = new System.Text.StringBuilder();
+            if (cfg?.lobbyQuestObjectives != null)
             {
-                for (int i = 0; i < questObjectives.Length; i++)
+                for (int i = 0; i < cfg.lobbyQuestObjectives.Length; i++)
                 {
                     bool done = state.HasQuest && state.IsObjectiveDone((QuestObjective)i);
                     // 勾选标记必须用中文字体里存在的字形：SimHei 没有 ☐/☑，
                     // 用 □/√ 既清晰又不会触发 TMP 缺字警告。
-                    builder.Append(done ? "√ " : "□ ").Append(questObjectives[i]).Append('\n');
+                    objectivesBuilder.Append(FormatText(done
+                        ? cfg.lobbyQuestObjectiveDoneFormat
+                        : cfg.lobbyQuestObjectivePendingFormat, cfg.lobbyQuestObjectives[i])).Append('\n');
                 }
             }
-            questBodyText.text = builder.ToString().TrimEnd();
+            questBodyText.text = FormatText(cfg?.lobbyQuestBodyFormat,
+                cfg?.lobbyQuestDescription, objectivesBuilder.ToString()).TrimEnd();
         }
 
         if (questStateText != null)
         {
+            string stateText;
             switch (state.Phase)
             {
                 case QuestPhase.Accepted:
-                    questStateText.text = "任务状态：" + acceptedText;
+                    stateText = cfg?.lobbyQuestAcceptedText ?? string.Empty;
                     break;
                 case QuestPhase.InProgress:
-                    questStateText.text = "任务状态：" + string.Format(inProgressFormat,
-                        state.CompletedObjectiveCount, questObjectives != null ? questObjectives.Length : 0);
+                    stateText = FormatText(cfg?.lobbyQuestInProgressFormat,
+                        state.CompletedObjectiveCount, cfg?.lobbyQuestObjectives?.Length ?? 0);
                     break;
                 case QuestPhase.Completed:
-                    questStateText.text = "任务状态：" + completedText;
+                    stateText = cfg?.lobbyQuestCompletedText ?? string.Empty;
                     break;
                 default:
-                    questStateText.text = "任务状态：" + notAcceptedText;
+                    stateText = cfg?.lobbyQuestNotAcceptedText ?? string.Empty;
                     break;
             }
+            questStateText.text = FormatText(cfg?.lobbyQuestStateFormat, stateText);
         }
 
         if (acceptButton != null)
@@ -417,7 +442,9 @@ public sealed class LobbyBoardHud : MonoBehaviour
                 bool authority = session != null && session.IsAuthority;
                 acceptButton.interactable = authority;
                 if (acceptButtonLabel != null)
-                    acceptButtonLabel.text = authority ? "接受任务" : hostOnlyHint;
+                    acceptButtonLabel.text = authority
+                        ? (cfg?.lobbyQuestAcceptButtonText ?? string.Empty)
+                        : (cfg?.lobbyQuestHostOnlyHint ?? string.Empty);
             }
         }
     }
@@ -426,10 +453,11 @@ public sealed class LobbyBoardHud : MonoBehaviour
     {
         if (boardTab != 0) return;
 
+        GameTextConfig cfg = TextConfig;
         QuestSession session = QuestSession.Instance;
         if (session == null)
         {
-            ShowNotice("任务系统尚未就绪。", true);
+            ShowNotice(cfg?.lobbyQuestSystemNotReadyNotice ?? string.Empty, true);
             return;
         }
 
@@ -439,12 +467,12 @@ public sealed class LobbyBoardHud : MonoBehaviour
         if (session.RequestAccept(QuestCatalog.DefaultQuest))
         {
             ShowNotice(wasAuthority
-                ? "已接受任务，前往右侧撤离舱出发。"
-                : "已向房主发送接受任务请求，等待确认。", false);
+                ? (cfg?.lobbyQuestAcceptedNotice ?? string.Empty)
+                : (cfg?.lobbyQuestRequestSentNotice ?? string.Empty), false);
         }
         else
         {
-            ShowNotice("无法接受任务，请稍后再试。", true);
+            ShowNotice(cfg?.lobbyQuestAcceptFailedNotice ?? string.Empty, true);
         }
         Refresh();
     }
@@ -456,18 +484,20 @@ public sealed class LobbyBoardHud : MonoBehaviour
         string shownName = GetRowDisplayName(index, definition);
         int current = PlayerProfile.GetBaseStatLevel(index);
         int cost = definition.CostAtLevel(current);
+        GameTextConfig cfg = TextConfig;
 
         if (!PlayerProfile.TryUpgradeBaseStat(index))
         {
             ShowNotice(current >= definition.MaxLevel
-                ? shownName + " 已满级。"
-                : "金币不足：需要 " + cost + "，当前 " + PlayerProfile.Gold + "。", true);
+                ? FormatText(cfg?.lobbyStatMaxedNoticeFormat, shownName)
+                : FormatText(cfg?.lobbyStatNotEnoughGoldNoticeFormat, cost, PlayerProfile.Gold), true);
             return;
         }
 
         if (localNetworkPlayer != null) localNetworkPlayer.PublishProfileState();
-        ShowNotice("已升级「" + shownName + "」到 Lv." + PlayerProfile.GetBaseStatLevel(index) + "，"
-            + (localNetworkPlayer != null ? "属性已同步。" : "进入联机任务时生效。"), false);
+        ShowNotice(localNetworkPlayer != null
+            ? FormatText(cfg?.lobbyStatUpgradedOnlineNoticeFormat, shownName, PlayerProfile.GetBaseStatLevel(index))
+            : FormatText(cfg?.lobbyStatUpgradedOfflineNoticeFormat, shownName, PlayerProfile.GetBaseStatLevel(index)), false);
         Refresh();
     }
 
@@ -484,6 +514,20 @@ public sealed class LobbyBoardHud : MonoBehaviour
             }
         }
         return definition.Name;
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (FormatException)
+        {
+            Debug.LogWarning("[LobbyBoardHud] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
+        }
     }
 
     private void ShowNotice(string message, bool warning)

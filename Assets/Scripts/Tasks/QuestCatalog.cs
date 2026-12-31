@@ -62,7 +62,7 @@ public static class QuestCatalog
                 "炸毁 C 区洞穴",
                 "全员成功撤离",
             },
-            50),
+            100),
     };
 
     public static QuestDefinition Get(QuestId id)

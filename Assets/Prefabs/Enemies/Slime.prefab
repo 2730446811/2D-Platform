@@ -262,7 +262,7 @@ MonoBehaviour:
     m_Bits: 64
   extraGroundLayers:
     serializedVersion: 2
-    m_Bits: 1024
+    m_Bits: 512
   wallCheckDistance: 0.1
   ledgeProbeOffset: 0.3
   ledgeCheckDepth: 0.6

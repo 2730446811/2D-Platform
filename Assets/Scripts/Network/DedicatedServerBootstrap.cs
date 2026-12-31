@@ -67,7 +67,6 @@ public sealed class DedicatedServerBootstrap : MonoBehaviour
             return;
         }
 
-        Debug.Log($"[DedicatedServer] 已启动，port={port}，protocol={NetworkHandshake.ProtocolVersion}，version={NetworkHandshake.VersionLabel}，mode={(Application.isBatchMode ? "batchmode" : "windowed")}");
 
         if (manager.SceneManager == null)
         {
@@ -99,7 +98,6 @@ public sealed class DedicatedServerBootstrap : MonoBehaviour
             }
         }
 
-        Debug.Log($"[DedicatedServer] 场景 {scene.name} 已加载；累计关闭根 Canvas {hiddenCanvases} 个。");
     }
 
     private static bool HasArgument(string expected)

@@ -1,0 +1,144 @@
+using UnityEngine;
+
+/// <summary>
+/// 游戏内可编辑文案的统一配置表（ScriptableObject）。
+/// 运行时代码只读取这里，不再把提示文案散落在多个组件或代码常量里。
+/// 在 Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 即可在 Inspector 里集中修改；
+/// 带 {0}/{1} 的模板会在运行时自动填入波次/倒计时等动态数字。
+/// </summary>
+[CreateAssetMenu(fileName = "GameTextConfig", menuName = "游戏/文案配置（任务提示）")]
+public sealed class GameTextConfig : ScriptableObject
+{
+    [Header("A 区提示")]
+    [Tooltip("A 区出生后、进入波次触发区前")]
+    public string aHintAdvance = "向东方（右边）前进，进入战斗区域";
+    [Tooltip("A 区波次进行中（包含四小波之间的间隔）；运行时自动追加当前小波与剩余数量")]
+    public string aHintAmbush = "遭遇战！";
+    [Tooltip("A 区四小波清完后、前往 B 区途中")]
+    public string aHintContinue = "继续前进";
+
+    [Header("B 区 / C 区提示")]
+    public string bEnterHint = "B 区 · 与队友一起走到安全营地";
+    public string bWaveLabel = "B 区";
+    public string bHubPrepareHint = "B 区 · 准备迎击敌人";
+    public string bHubTalkHint = "B 区 · 去右侧找到引导者（靠近后按 F 对话）";
+    public string bHubReturnHint = "B 区 · 返回左侧洞穴门口，进入传送门前往 C 区";
+    [Tooltip("{0} 会自动填入第一场的小波数量（读自 C_Wave1Director）")]
+    public string cEnterHintFormat = "C 区 · 前往入口警戒区，迎击第一场战斗（{0} 小波）";
+    public string cWave1Label = "C 区 · 第一警戒区";
+    public string platformHint = "利用悬空平台向右前进，进入第二道警戒区";
+    public string cWave2Label = "C 区 · 第二警戒区";
+    public string cCaveEnterHint = "C 区 · 全队进入最右侧洞穴，迎击蝙蝠";
+    public string cCavePlantHint = "C 区 · 进入最右侧山洞，靠近后长按 F 安放炸弹";
+
+    [Header("C4 撤离与结算")]
+    [Tooltip("{0} 会自动填入 C4 剩余秒数")]
+    public string c4PlantedHintFormat = "C4 已安放！剩余 {0} 秒，全队向左撤离";
+    public string c4ExplodedHint = "C4 已爆炸！任务失败";
+    public string escapeCountdownHint = "全员到达！即将撤离";
+    public string endingTeleportHint = "正在撤离……";
+    public string completedHint = "任务完成 · 正在返回大厅";
+
+    [Header("波次进度模板（数字由代码动态填入）")]
+    [Tooltip("{0}=区域名 {1}=当前小波 {2}=总小波 {3}=剩余敌人")]
+    public string waveFightingFormat = "{0}  第 {1}/{2} 小波  剩余 {3}";
+    [Tooltip("{0}=区域名 {1}=已清空小波 {2}=总小波")]
+    public string waveRestingFormat = "{0}  第 {1}/{2} 小波已清空 · 下一波即将到来";
+    [Tooltip("{0}=区域名 {1}=剩余敌人；导演未配置小波总数时使用")]
+    public string waveRemainingOnlyFormat = "{0}  剩余 {1}";
+    public string waveClearedSuffix = " · 已清空";
+
+    [Header("B 区引导者 NPC 对白")]
+    [Tooltip("一页一个元素。逐页读到最后才会打开前往 C 区的洞穴门口传送门")]
+    [TextArea(2, 4)]
+    public string[] bGuideDialoguePages =
+    {
+        "你们终于来了！刚才怪物冲散了营地，多亏你们守住了这里。",
+        "通往 C 区的路已经准备好了——就在我们进来的左侧洞穴门口。",
+        "从洞穴门口的传送门过去吧。C 区还有敌情，千万小心！",
+    };
+
+    [Header("大厅邀请面板 · 创建房间")]
+    [Tooltip("创建房间左栏默认说明。{0}=本机局域网 IP，{1}=端口")]
+    [TextArea(2, 5)]
+    public string inviteHostIdleFormat =
+        "点“当房主”创建房间。\n\n本机局域网 IP：{0}\n端口：{1}\n\n创建后会显示实时人数和加入地址。";
+
+    [Tooltip("房主等待其他玩家加入时的状态句")]
+    public string inviteHostWaitingText = "等待其他玩家加入……";
+
+    [Tooltip("有队友加入房间后的状态句")]
+    public string inviteHostOtherJoinedText = "其他玩家已加入。";
+
+    [Tooltip("房主在线状态说明。{0}=当前人数，{1}=人数上限，{2}=状态句，{3}=本机局域网 IP，{4}=端口")]
+    [TextArea(3, 7)]
+    public string inviteHostOnlineFormat =
+        "当前房间人数：{0} / {1}\n\n{2}\n\n房主局域网 IP：{3}\n端口：{4}\n\n其他电脑请在同一局域网下，在右侧输入上面的 IP 后点“加入”。同机双开测试填 127.0.0.1。";
+
+    [Tooltip("房主端右侧提示：当前已是房主，无需加入")]
+    public string inviteJoinHostSideText = "当前作为房主运行，\n无需加入其他房间。";
+
+    [Tooltip("点击创建房间后、尚未进入联机状态的占位提示")]
+    public string inviteHostCreatingText = "正在创建房间……";
+
+    [Tooltip("创建房间失败。{0}=失败原因")]
+    public string inviteHostFailedFormat = "创建房间失败：\n{0}";
+
+    [Header("大厅邀请面板 · 加入房间")]
+    [Tooltip("多人页刚打开、正在搜索局域网房间时的右侧提示")]
+    [TextArea(2, 4)]
+    public string inviteJoinSearchingText =
+        "正在搜索同一局域网内的房间……\n\n也可以在下方输入房主 IP 后直接点“加入”。";
+
+    [Tooltip("没有搜索到房间。{0}=UDP 房间发现端口，{1}=TCP 联机端口")]
+    [TextArea(2, 4)]
+    public string inviteJoinNoRoomsFormat =
+        "未发现附近房间。\n\n可在下方填写房主 IP 后点“加入”；\n请确认双方在同一局域网、房主已创建房间，且防火墙允许本游戏（UDP {0} / TCP {1}）。";
+
+    [Tooltip("搜索房间失败。{0}=失败原因")]
+    [TextArea(2, 4)]
+    public string inviteJoinSearchFailedFormat =
+        "搜索房间失败。\n原因：{0}\n\n可在下方直接填写房主 IP 加入，或重新点“多人”刷新。";
+
+    [Tooltip("搜索到房间时的标题。{0}=房间数量")]
+    public string inviteJoinRoomsHeaderFormat = "检测到 {0} 个房间：";
+
+    [Tooltip("房间列表单条。{0}=序号，{1}=房间名，{2}=当前人数，{3}=人数上限，{4}=房主名，{5}=IP，{6}=任务名")]
+    [TextArea(2, 4)]
+    public string inviteJoinRoomEntryFormat =
+        "{0}. {1}  {2}/{3} 人\n   房主：{4}  IP：{5}\n   任务：{6}";
+
+    [Tooltip("房间列表超出显示上限。{0}=未显示的房间数量")]
+    public string inviteJoinRoomsOverflowFormat = "……还有 {0} 个房间未显示。";
+
+    [Tooltip("搜索到房间并自动填入第一个 IP 后的提示")]
+    public string inviteJoinAutoFillText = "已自动填入第 1 个房间的 IP，可直接点“加入”。";
+
+    [Tooltip("加入地址格式不正确。{0}=玩家输入的地址")]
+    [TextArea(2, 4)]
+    public string inviteJoinInvalidAddressFormat =
+        "加入地址不正确：{0}\n请输入房主电脑的局域网 IPv4 地址，例如 192.168.1.20。";
+
+    [Tooltip("加入地址输入框为空时显示的占位说明")]
+    public string inviteEmptyAddressText = "（空）";
+
+    [Tooltip("加入房间失败。{0}=失败原因")]
+    public string inviteJoinFailedFormat = "加入失败：\n{0}";
+
+    [Header("大厅邀请面板 · 联机状态")]
+    [Tooltip("客户端视角下的创建房间页提示")]
+    public string inviteHostClientSideText = "当前作为客户端加入房间，\n不能同时创建房间。";
+
+    [Tooltip("客户端已连接房主。{0}=当前人数，{1}=人数上限")]
+    public string inviteJoinConnectedFormat = "已连接房主。\n当前房间人数：{0} / {1}";
+
+    [Tooltip("客户端正在连接房主。{0}=房主 IP")]
+    public string inviteJoinConnectingFormat = "正在连接房主：\n{0}……";
+
+    [Tooltip("联机中断后的提示")]
+    public string inviteStoppedText = "联机已停止。\n可重新点击“多人”重试。";
+
+    [Tooltip("大厅场景缺少联机组件时的提示")]
+    public string inviteMissingNetworkCommandsText =
+        "找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。";
+}

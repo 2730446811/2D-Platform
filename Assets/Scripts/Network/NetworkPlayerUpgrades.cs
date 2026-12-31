@@ -23,7 +23,6 @@ public enum UpgradeBuffFlags
 /// </summary>
 public sealed partial class NetworkPlayer
 {
-    private const float MeleeSwingMinInterval = 0.05f;
     private const float MeleeReachLatencyTolerance = 2.5f;
 
     private readonly NetworkVariable<int> temporaryBuffMask = new NetworkVariable<int>(
@@ -45,7 +44,6 @@ public sealed partial class NetworkPlayer
     private bool legendaryGuaranteeUsed;
 
     private int lastMeleeSwingId = int.MinValue;
-    private float lastMeleeSwingAcceptedTime = -9999f;
     private readonly HashSet<ulong> meleeSwingHitTargets = new HashSet<ulong>();
     private int bloodthirstSwingId = int.MinValue;
     private int bloodthirstTriggersInSwing;
@@ -103,13 +101,13 @@ public sealed partial class NetworkPlayer
     private float UnscaledPrimaryById(int upgradeId)
     {
         UpgradeDefinition definition = UpgradeCatalog.Find(upgradeId);
-        return definition != null ? definition.Amount : 0f;
+        return UpgradeCatalog.BasePrimaryAmount(definition);
     }
 
     private float UnscaledSecondaryById(int upgradeId)
     {
         UpgradeDefinition definition = UpgradeCatalog.Find(upgradeId);
-        return definition != null ? definition.SecondaryAmount : 0f;
+        return UpgradeCatalog.BaseSecondaryAmount(definition);
     }
 
     private int ScaledIntPrimaryById(int upgradeId)
@@ -117,8 +115,8 @@ public sealed partial class NetworkPlayer
         return Mathf.Max(0, Mathf.RoundToInt(ScaledPrimaryById(upgradeId)));
     }
 
-    private float FlatDamageBonusTotal => SumUpgradePrimaryInt(UpgradeEffect.FlatDamage) + profileAttackBonus.Value;
-    private float DamagePercentBonusTotal => SumUpgradePrimary(UpgradeEffect.DamagePercent);
+    private float FlatDamageBonusTotal => SumUpgradePrimaryInt(UpgradeEffect.FlatDamage);
+    private float DamagePercentBonusTotal => SumUpgradePrimary(UpgradeEffect.DamagePercent) + profileDamagePercentBonus.Value;
     private float CritChancePercentTotal => Mathf.Clamp(
         UpgradeCatalog.BaseCritChancePercent + profileCritChancePercent.Value + SumUpgradePrimary(UpgradeEffect.CritChance),
         0f, UpgradeCatalog.CritChanceCapPercent);
@@ -129,16 +127,30 @@ public sealed partial class NetworkPlayer
     public float CritChancePercent => CritChancePercentTotal;
     public float CritDamagePercent => CritDamagePercentTotal;
 
-    /// <summary>近战攻击间隔倍率（1 = 原速；越小越快）。服务器和 Owner 都从同步层数 + Buff 位算。</summary>
+    /// <summary>把某个升级的每层数值作为独立乘区叠到当前间隔倍率上：每层都对当前间隔缩减一次，不相加。</summary>
+    private float ApplyStackedIntervalReduction(float currentMultiplier, int upgradeId)
+    {
+        int stacks = GetUpgradeStacks(upgradeId);
+        if (stacks <= 0) return currentMultiplier;
+
+        float perStack = ScaledPrimaryById(upgradeId);
+        for (int i = 0; i < stacks; i++)
+            currentMultiplier = ProgressionTuning.ApplyIntervalReduction(currentMultiplier, perStack);
+        return currentMultiplier;
+    }
+
+    /// <summary>近战攻击间隔倍率（1 = 原速；越小越快）。攻速提升每层与拔刀都按当前间隔乘算。</summary>
     public float MeleeAttackIntervalMultiplier
     {
         get
         {
-            float reduction = SumUpgradePrimary(UpgradeEffect.AttackSpeed);
+            float multiplier = ApplyStackedIntervalReduction(1f, UpgradeCatalog.IdAttackSpeed);
             if (IsUpgradeBuffActive(UpgradeBuffFlags.BladeSwap, bladeSwapBuffUntil))
-                reduction += ScaledPrimaryById(UpgradeCatalog.IdSwapBlade);
-            float scale = 1f - Mathf.Max(0f, reduction) / 100f;
-            return Mathf.Clamp(scale, UpgradeCatalog.MinMeleeAttackIntervalScale, 1f);
+            {
+                multiplier = ProgressionTuning.ApplyIntervalReduction(
+                    multiplier, ScaledPrimaryById(UpgradeCatalog.IdSwapBlade));
+            }
+            return Mathf.Clamp(multiplier, UpgradeCatalog.MinMeleeAttackIntervalScale, 1f);
         }
     }
 
@@ -155,22 +167,39 @@ public sealed partial class NetworkPlayer
         }
     }
 
+    /// <summary>狙击最终间隔倍率：攻速提升/稳定瞄准逐层乘算后，再把生效中的临时 Buff 按当前间隔乘算。</summary>
+    private float ComputeSniperIntervalMultiplier(bool includeTemporaryBuffs)
+    {
+        float multiplier = ApplyStackedIntervalReduction(1f, UpgradeCatalog.IdAttackSpeed);
+        multiplier = ApplyStackedIntervalReduction(multiplier, UpgradeCatalog.IdSniperCooldown);
+
+        if (includeTemporaryBuffs)
+        {
+            if (IsUpgradeBuffActive(UpgradeBuffFlags.GunSwap, gunSwapBuffUntil))
+            {
+                multiplier = ProgressionTuning.ApplyIntervalReduction(
+                    multiplier, ScaledPrimaryById(UpgradeCatalog.IdSwapGun));
+            }
+            if (IsUpgradeBuffActive(UpgradeBuffFlags.DodgeShot, dodgeShotBuffUntil))
+            {
+                multiplier = ProgressionTuning.ApplyIntervalReduction(
+                    multiplier, ScaledPrimaryById(UpgradeCatalog.IdDodgeShot));
+            }
+        }
+
+        return Mathf.Clamp(multiplier, 0f, 1f);
+    }
+
     /// <summary>与服务器 CurrentSniperCooldownSeconds 相同的口径；客户端读的是临时 Buff 镜像位。</summary>
     private float ComputeCurrentSniperCooldownSeconds()
     {
-        float reduction = SumUpgradePrimary(UpgradeEffect.SniperCooldown) + SumUpgradePrimary(UpgradeEffect.AttackSpeed);
-        if (IsUpgradeBuffActive(UpgradeBuffFlags.GunSwap, gunSwapBuffUntil))
-            reduction += ScaledPrimaryById(UpgradeCatalog.IdSwapGun);
-        if (IsUpgradeBuffActive(UpgradeBuffFlags.DodgeShot, dodgeShotBuffUntil))
-            reduction += ScaledPrimaryById(UpgradeCatalog.IdDodgeShot);
-        return Tuning.EffectiveSniperCooldown(reduction);
+        return Tuning.EffectiveSniperCooldown(ComputeSniperIntervalMultiplier(true));
     }
 
     /// <summary>基础狙击间隔（不含 2 秒临时 Buff），用于 UI/卡面预估。</summary>
     private float ComputeBaseSniperCooldownSeconds()
     {
-        float reduction = SumUpgradePrimary(UpgradeEffect.SniperCooldown) + SumUpgradePrimary(UpgradeEffect.AttackSpeed);
-        return Tuning.EffectiveSniperCooldown(reduction);
+        return Tuning.EffectiveSniperCooldown(ComputeSniperIntervalMultiplier(false));
     }
 
     /// <summary>给后续 HUD 用的只读查询：本机玩家当前是否带着某个临时 Buff。</summary>
@@ -227,7 +256,6 @@ public sealed partial class NetworkPlayer
         lastDamageServerTime = -9999f;
         pendingRegenHeal = 0f;
         lastMeleeSwingId = int.MinValue;
-        lastMeleeSwingAcceptedTime = -9999f;
         meleeSwingHitTargets.Clear();
         bloodthirstSwingId = int.MinValue;
         bloodthirstTriggersInSwing = 0;
@@ -467,11 +495,8 @@ public sealed partial class NetworkPlayer
 
         if (swingId != lastMeleeSwingId)
         {
-            if (lastMeleeSwingId != int.MinValue &&
-                Time.time - lastMeleeSwingAcceptedTime < MeleeSwingMinInterval)
-                return;
+            // 不额外用固定 0.05 秒拦截新挥砍：攻速可以压到安全下限，只靠 swingId 去重同一次挥砍。
             lastMeleeSwingId = swingId;
-            lastMeleeSwingAcceptedTime = Time.time;
             meleeSwingHitTargets.Clear();
         }
         if (!meleeSwingHitTargets.Add(target.NetworkObjectId)) return;
@@ -487,11 +512,6 @@ public sealed partial class NetworkPlayer
         if (!applied) return;
 
         ServerHandleMeleeHitHeal(swingId);
-
-        if (attack != null && attack.debugHits)
-        {
-            Debug.Log($"[Upgrade] 服务器结算近战命中 {target.name}：{damage} 伤害{(critical ? "（暴击）" : "")}，swing={swingId}", this);
-        }
     }
 
     private bool IsMeleeTargetWithinReach(NetworkEnemy target)
@@ -574,7 +594,6 @@ public sealed partial class NetworkPlayer
         {
             WaltzDodgedRpc();
         }
-        Debug.Log($"[Upgrade] player {OwnerClientId} 华尔兹免疫了一次伤害。", this);
         return true;
     }
 
@@ -603,7 +622,6 @@ public sealed partial class NetworkPlayer
         ServerMarkDamaged();
         health.ServerSetHealthForUpgrade(restoredHp, invincibleSeconds, true);
         ReviveArmorProcRpc(restoredHp, invincibleSeconds);
-        Debug.Log($"[Upgrade] player {OwnerClientId} 复活甲触发：恢复 {restoredHp} 生命，无敌 {invincibleSeconds:0.#} 秒。", this);
         return true;
     }
 
@@ -673,7 +691,7 @@ public sealed partial class NetworkPlayer
         {
             UpgradeDefinition definition = UpgradeCatalog.Find(UpgradeCatalog.IdExtraSniperBullets);
             if (definition == null) return 1f;
-            return Mathf.Clamp(definition.SecondaryAmount / 100f, 0.05f, 1f);
+            return Mathf.Clamp(UpgradeCatalog.BaseSecondaryAmount(definition) / 100f, 0.05f, 1f);
         }
     }
 }

@@ -114,6 +114,7 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     protected Animator anim;
     protected SpriteRenderer sr;
     protected Collider2D body;
+    protected NetworkEnemy networkEnemy;
 
     /// <summary>当前朝向：1 = 右，-1 = 左。子类移动时直接用 dir * speed</summary>
     protected int dir = 1;
@@ -133,12 +134,35 @@ public abstract class Enemy : MonoBehaviour, IDamageable
 
     private int hRun, hHit, hDead;
     private bool hasRun, hasHit, hasDead;
+    // 同类避让查询复用固定缓冲区，避免蝙蝠/史莱姆在物理帧里反复分配碰撞体数组。
+    private readonly Collider2D[] separationHits = new Collider2D[16];
 
     // ═════════════════════════════ 对外只读信息 ═════════════════════════════
     public bool IsDead => dead;
     public bool IsHurt => !dead && Time.time < hurtUntil;
     public int CurrentHp => hp;
     public int MaxHp => maxHp;
+
+    /// <summary>
+    /// 服务器：波次生成后、联网同步前由 MonsterSettings 调用，按场景统一配置覆盖这一只怪的数值，并把血量补满。
+    /// 客户端不走这里，而是由 NetworkEnemy 同步最大生命后调用 ApplySyncedMaxHp。
+    /// </summary>
+    public void ApplyServerStats(int newMaxHp, int newExperienceReward, int newContactDamage, float newContactCooldown)
+    {
+        maxHp = Mathf.Max(1, newMaxHp);
+        hp = maxHp;
+        experienceReward = Mathf.Max(0, newExperienceReward);
+        contactDamage = Mathf.Max(0, newContactDamage);
+        contactCooldown = Mathf.Max(0.05f, newContactCooldown);
+    }
+
+    /// <summary>客户端：同步房主统一配置后的最大生命，保证受击反馈与飘字上限一致。</summary>
+    public void ApplySyncedMaxHp(int syncedMaxHp, bool fillHealth)
+    {
+        maxHp = Mathf.Max(1, syncedMaxHp);
+        if (dead) return;
+        hp = fillHealth ? maxHp : Mathf.Clamp(hp, 1, maxHp);
+    }
 
     /// <summary>血量变化时立刻触发（当前血量, 最大血量）。伤害数字、成就统计、音效可以订阅。</summary>
     public event System.Action<int, int> HealthChanged;
@@ -192,6 +216,13 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     {
         arenaClampRect = worldRect;
         arenaClampActive = worldRect.width > 0.1f && worldRect.height > 0.1f;
+    }
+
+    /// <summary>给子类寻路用：读取当前服务器下发的活动边界，让绕路网格不要算出界路线。</summary>
+    protected bool TryGetArenaClampRect(out Rect worldRect)
+    {
+        worldRect = arenaClampRect;
+        return arenaClampActive;
     }
 
     /// <summary>
@@ -253,6 +284,11 @@ public abstract class Enemy : MonoBehaviour, IDamageable
         anim = GetComponent<Animator>();
         sr = GetComponent<SpriteRenderer>();
         body = FindBody();
+        networkEnemy = GetComponent<NetworkEnemy>();
+
+        // 怪物穿过平台（Platform 层 = 10）：除了项目物理层矩阵，这里再兜底关一次，
+        // 避免 Unity 编辑器仍缓存旧矩阵时怪物被平台侧面挡住。
+        Physics2D.IgnoreLayerCollision(8, 10, true);
 
         rb.constraints |= RigidbodyConstraints2D.FreezeRotation;   // 角色不该被撞翻
 
@@ -357,12 +393,17 @@ public abstract class Enemy : MonoBehaviour, IDamageable
     {
         if (separationRadius <= 0f || separationStrength <= 0f || dead) return Vector2.zero;
 
-        Collider2D[] nearby = Physics2D.OverlapCircleAll(Center, separationRadius);
+        // 与原 OverlapCircleAll(Center, separationRadius) 相同的过滤条件：默认射线层 + 全局触发器开关。
+        ContactFilter2D filter = new ContactFilter2D();
+        filter.useTriggers = Physics2D.queriesHitTriggers;
+        filter.useLayerMask = true;
+        filter.layerMask = Physics2D.DefaultRaycastLayers;
+        int nearbyCount = Physics2D.OverlapCircle(Center, separationRadius, filter, separationHits);
         Vector2 sum = Vector2.zero;
 
-        for (int i = 0; i < nearby.Length; i++)
+        for (int i = 0; i < nearbyCount; i++)
         {
-            Collider2D c = nearby[i];
+            Collider2D c = separationHits[i];
             if (c == null) continue;
 
             Enemy other = c.GetComponentInParent<Enemy>();

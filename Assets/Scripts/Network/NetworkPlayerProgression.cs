@@ -81,7 +81,7 @@ public sealed partial class NetworkPlayer
     public bool IsSniperModeActive => activeWeaponSlot.Value == 2 && sniperUnlocked.Value;
 
     /// <summary>近战平砍加成的固定伤害部分（不含百分比、暴击和临时印记），供非联机回退路径和 UI 使用。</summary>
-    public int MeleeDamageBonus => SumUpgradePrimaryInt(UpgradeEffect.FlatDamage) + profileAttackBonus.Value;
+    public int MeleeDamageBonus => SumUpgradePrimaryInt(UpgradeEffect.FlatDamage);
 
     /// <summary>当前狙击单发非暴击伤害预估；服务器开火时按同一套公式逐发结算。</summary>
     public int SniperDamage => ComputeSniperDamage(1f, false);
@@ -381,7 +381,6 @@ public sealed partial class NetworkPlayer
             sharedLevel.Value = sharedLevel.Value + 1;
         }
 
-        Debug.Log($"[Progression] player {OwnerClientId} +{amount} XP -> Lv.{sharedLevel.Value} ({sharedExperience.Value}/{ExperienceRequiredForLevel(sharedLevel.Value)}).", this);
         ServerGrantUpgradeChoicesIfNeeded();
     }
 
@@ -413,7 +412,6 @@ public sealed partial class NetworkPlayer
         upgradeOfferA.Value = picks.Length > 0 ? picks[0] : -1;
         upgradeOfferB.Value = picks.Length > 1 ? picks[1] : -1;
         upgradeOfferC.Value = picks.Length > 2 ? picks[2] : -1;
-        Debug.Log($"[Progression] player {OwnerClientId} offer [{string.Join(", ", picks)}] at Lv.{sharedLevel.Value} (legendaryGuarantee={useLegendaryGuarantee}).", this);
     }
 
     private static bool OfferContainsLegendary(int[] picks)
@@ -469,7 +467,6 @@ public sealed partial class NetworkPlayer
         upgradeStacks[optionId] = GetUpgradeStacks(optionId) + 1;
         ClearUpgradeOffer();
         RebuildProgressionBonuses();
-        Debug.Log($"[Progression] player {OwnerClientId} chose {definition.Name} (id {optionId}) x{GetUpgradeStacks(optionId)}.", this);
 
         // 每次升级选择都给 2 秒无敌；服务器无敌窗拦伤害，Owner 本地收到 RPC 后同步闪烁表现。
         if (health != null)
@@ -548,11 +545,12 @@ public sealed partial class NetworkPlayer
 
     private LayerMask ResolveSniperHitMask()
     {
-        // 近战 hitLayers 只勾了敌人层；狙击还要被地形挡住，所以额外并上 Ground/Wall/Platform。
+        // 近战 hitLayers 只勾了敌人层；狙击还要被实体地形挡住，所以额外并上 Ground/Wall。
+        // Platform 层（所有单向浮空平台/移动平台）故意不并入：子弹和辅助激光都能穿过平台。
         // LayerMask.GetMask 不能在 MonoBehaviour 构造/静态初始化阶段调用，这里首次使用时缓存。
         if (!sniperObstacleMaskReady)
         {
-            cachedSniperObstacleMask = LayerMask.GetMask("Ground", "Wall", "Platform");
+            cachedSniperObstacleMask = LayerMask.GetMask("Ground", "Wall");
             sniperObstacleMaskReady = true;
         }
         int baseMask = attack != null ? attack.hitLayers.value : ~0;
@@ -584,7 +582,6 @@ public sealed partial class NetworkPlayer
         if (slot == 2 && !sniperUnlocked.Value) return;
         if (activeWeaponSlot.Value == slot) return;
         activeWeaponSlot.Value = slot;
-        Debug.Log($"[Progression] player {OwnerClientId} weapon slot -> {slot}.", this);
     }
 
     private Vector2 GetAimPointWorld()
@@ -712,7 +709,6 @@ public sealed partial class NetworkPlayer
 
         SniperVolleyFeedbackRpc(origin, volleyTracerEnds.ToArray(), volleyImpactPoints.ToArray());
         ServerSyncTemporaryBuffMask();
-        Debug.Log($"[Progression] player {OwnerClientId} sniper volley bullets={bulletCount} targets={totalHits} usb={usbActive} cooldown={cooldown:0.00}s.", this);
     }
 
     [Rpc(SendTo.Everyone)]

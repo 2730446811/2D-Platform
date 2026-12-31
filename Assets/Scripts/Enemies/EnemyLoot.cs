@@ -55,11 +55,6 @@ public class EnemyLoot : MonoBehaviour
     [Tooltip("横向初速，左右随机。0 = 垂直上抛，全叠在一点")]
     [Min(0f)] public float sideSpeed = 2.5f;
 
-    // ───────────────────────────── ④ 调试 ─────────────────────────────
-    [Header("④ 调试 Debug")]
-    [Tooltip("掉落时在 Console 打一行（数量、位置）。排查「打死了没掉金币」时打开")]
-    public bool debugLog;
-
     // ───────────────────────────── 状态 ─────────────────────────────
     private Enemy enemy;
     private bool dropped;
@@ -107,7 +102,6 @@ public class EnemyLoot : MonoBehaviour
         // dropChance = 1 直接掉，不走随机（Random.value 有极小的概率正好等于 1）
         if (dropChance < 1f && Random.value >= dropChance)
         {
-            if (debugLog) Debug.Log($"[EnemyLoot] 「{name}」这次没掉（概率 {dropChance:0.##}）", this);
             return;
         }
 
@@ -160,8 +154,6 @@ public class EnemyLoot : MonoBehaviour
             for (int i = 0; i < positions.Count; i++)
                 CoinItem.Spawn(coinPrefab, positions[i], velocities[i]);
         }
-
-        if (debugLog) Debug.Log($"[EnemyLoot] 「{name}」掉了 {count} 枚金币 @ {origin}", this);
     }
 
     /// <summary>联机时只在击杀者客户端调用：按房主算好的位置/初速生成本地金币。</summary>

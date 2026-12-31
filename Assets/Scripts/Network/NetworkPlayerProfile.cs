@@ -10,7 +10,8 @@ public sealed partial class NetworkPlayer
 {
     private readonly NetworkVariable<int> profileMaxHealthBonus = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
-    private readonly NetworkVariable<int> profileAttackBonus = new NetworkVariable<int>(
+    // 大厅“锋刃”每级 +5% 伤害：这里存的是百分比整数，直接并入全局伤害百分比乘区。
+    private readonly NetworkVariable<int> profileDamagePercentBonus = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> profileMaxManaBonus = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
@@ -31,7 +32,7 @@ public sealed partial class NetworkPlayer
         profileStatsInitialized = true;
 
         profileMaxHealthBonus.OnValueChanged += HandleProfileIntStatChanged;
-        profileAttackBonus.OnValueChanged += HandleProfileIntStatChanged;
+        profileDamagePercentBonus.OnValueChanged += HandleProfileIntStatChanged;
         profileMaxManaBonus.OnValueChanged += HandleProfileIntStatChanged;
         profileManaRegenBonus.OnValueChanged += HandleProfileFloatStatChanged;
         profileMoveSpeedPercentBonus.OnValueChanged += HandleProfileIntStatChanged;
@@ -50,7 +51,7 @@ public sealed partial class NetworkPlayer
         profileStatsInitialized = false;
 
         profileMaxHealthBonus.OnValueChanged -= HandleProfileIntStatChanged;
-        profileAttackBonus.OnValueChanged -= HandleProfileIntStatChanged;
+        profileDamagePercentBonus.OnValueChanged -= HandleProfileIntStatChanged;
         profileMaxManaBonus.OnValueChanged -= HandleProfileIntStatChanged;
         profileManaRegenBonus.OnValueChanged -= HandleProfileFloatStatChanged;
         profileMoveSpeedPercentBonus.OnValueChanged -= HandleProfileIntStatChanged;
@@ -103,15 +104,11 @@ public sealed partial class NetworkPlayer
         critLevel = Mathf.Min(critLevel, ProfileCatalog.BaseStats[5].MaxLevel);
 
         profileMaxHealthBonus.Value = healthLevel * ProfileCatalog.BaseStats[0].AmountPerLevel;
-        profileAttackBonus.Value = attackLevel * ProfileCatalog.BaseStats[1].AmountPerLevel;
+        profileDamagePercentBonus.Value = attackLevel * ProfileCatalog.BaseStats[1].AmountPerLevel;
         profileMaxManaBonus.Value = manaLevel * ProfileCatalog.BaseStats[2].AmountPerLevel;
         profileManaRegenBonus.Value = regenLevel * ProfileCatalog.BaseStats[3].AmountPerLevel;
         profileMoveSpeedPercentBonus.Value = speedLevel * ProfileCatalog.BaseStats[4].AmountPerLevel;
         profileCritChancePercent.Value = critLevel * ProfileCatalog.BaseStats[5].AmountPerLevel;
-        Debug.Log("[Profile] player " + OwnerClientId + " profile applied: HP+" + profileMaxHealthBonus.Value
-            + " ATK+" + profileAttackBonus.Value + " MP+" + profileMaxManaBonus.Value
-            + " regen+" + profileManaRegenBonus.Value + " SPD+" + profileMoveSpeedPercentBonus.Value
-            + " CRIT+" + profileCritChancePercent.Value + "%", this);
     }
 
     /// <summary>服务器帧：按「回响」等级缓慢恢复法力。</summary>

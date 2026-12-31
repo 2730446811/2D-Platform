@@ -21,7 +21,10 @@ public sealed class GameAudioDirector : MonoBehaviour
     private const float MusicBaseGain = 0.5f;
     private const float AmbienceBaseGain = 0.24f;
     private const float CountdownLoopVolume = 0.58f;
+    private const float C4RegularLoopVolume = 0.5f;
+    private const float C4WarningVolume = 0.9f;
     private const string CountdownLoopResourcePath = "Audio/Sfx/Cues/c4_countdown_fast";
+    private const string C4RegularLoopResourcePath = "Audio/Sfx/Cues/c4_tick_regular";
 
     [Header("音频源（由 GameAudio 预制体预先绑定）")]
     [SerializeField] private AudioSource[] musicSources = new AudioSource[2];
@@ -71,6 +74,18 @@ public sealed class GameAudioDirector : MonoBehaviour
     private float nextScanTime;
     private float nextButtonScanTime;
 
+    // C4 安放后的倒计时音效序列（提示 01 → 提示 02 → 常规滴答循环 → 急促滴答循环 → 最终爆炸）。
+    private float countdownLoopVolume = CountdownLoopVolume;
+    private bool countdownLoopIsFast;
+    private bool c4EscapeSequenceActive;
+    private bool c4WarningTwoPlayed;
+    private bool c4RegularLoopStarted;
+    private bool c4FastLoopStarted;
+    private bool c4TimeoutExplosionPlayed;
+    private float c4EscapeElapsed;
+    private float c4WarningOneLength = 2.34f;
+    private float c4WarningTwoLength = 1.56f;
+
     private void Awake()
     {
         if (Instance != null && Instance != this)
@@ -86,7 +101,6 @@ public sealed class GameAudioDirector : MonoBehaviour
         ResolveSources();
         LoadSfxClips();
         SceneManager.sceneLoaded += HandleSceneLoaded;
-        Debug.Log("[GameAudio] 常驻音频总管已就绪。");
     }
 
     private void Start()
@@ -156,7 +170,7 @@ public sealed class GameAudioDirector : MonoBehaviour
     private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         sceneName = scene.name;
-        StopCountdownLoop();
+        ResetC4AudioState();
         wavePhases.Clear();
         boundButtons.Clear();
         battleHoldUntil = 0f;
@@ -212,6 +226,7 @@ public sealed class GameAudioDirector : MonoBehaviour
         }
 
         UpdateCountdownAudio();
+        UpdateC4Audio(dt);
         UpdateMusicGains(dt);
         UpdateAmbienceGain(dt);
         UpdateSfxVolumes();
@@ -440,15 +455,20 @@ public sealed class GameAudioDirector : MonoBehaviour
     private void OnMissionStageChanged(MissionOneFlow.MissionStage previous, MissionOneFlow.MissionStage next)
     {
         if (next == MissionOneFlow.MissionStage.EscapeCountdown)
-            StartCountdownLoop();
+        {
+            // 撤离读秒统一使用急促滴答；如果安放 C4 后最后 11 秒已经在放，就无缝延续而不是重头播。
+            if (!countdownLoopIsFast)
+                StartCountdownLoop();
+        }
         else
+        {
             StopCountdownLoop();
+        }
 
         if (next == MissionOneFlow.MissionStage.EnteringC)
             PlaySfx(SfxId.DoorTransition, 0.55f);
-        else if (next == MissionOneFlow.MissionStage.EscapeRun)
-            PlaySfx(SfxId.BombPlanted, 0.85f);
-        else if (next == MissionOneFlow.MissionStage.EndingTeleport)
+        // EscapeRun 的 BombPlanted / C4Warning 由 UpdateC4Audio 在发现阶段切换时统一启动，避免这里和首次扫描重复播放。
+        if (next == MissionOneFlow.MissionStage.EndingTeleport)
         {
             PlaySfx(SfxId.Explosion, 0.9f);
             PlaySfx(SfxId.DoorTransition, 0.55f);
@@ -457,25 +477,148 @@ public sealed class GameAudioDirector : MonoBehaviour
             PlaySfx(SfxId.EndingChime, 0.75f);
     }
 
-    private void StartCountdownLoop()
+    private bool StartLoopClip(string resourcePath, bool loop, bool fastLoop, float volume)
     {
-        if (countdownSource == null) return;
-
-        AudioClip clip = Resources.Load<AudioClip>(CountdownLoopResourcePath);
-        if (clip == null) return; // 外部急促滴答缺失时，UpdateCountdownAudio 会退回旧的三次短 beep。
+        if (countdownSource == null) return false;
+        AudioClip clip = Resources.Load<AudioClip>(resourcePath);
+        if (clip == null) return false;
 
         countdownSource.Stop();
         countdownSource.clip = clip;
-        countdownSource.loop = true;
-        countdownSource.volume = CurrentSettings.sfxVolume * CountdownLoopVolume;
+        countdownSource.loop = loop;
+        countdownLoopVolume = volume;
+        countdownSource.volume = CurrentSettings.sfxVolume * volume;
         countdownSource.Play();
+        countdownLoopIsFast = fastLoop;
+        return true;
+    }
+
+    private void StartCountdownLoop()
+    {
+        // 外部急促滴答缺失时返回 false，UpdateCountdownAudio 会退回旧的三次短 beep。
+        StartLoopClip(CountdownLoopResourcePath, true, true, CountdownLoopVolume);
+    }
+
+    private void StartC4RegularLoop()
+    {
+        StartLoopClip(C4RegularLoopResourcePath, true, false, C4RegularLoopVolume);
     }
 
     private void StopCountdownLoop()
     {
         lastCountdownSecond = -1;
+        countdownLoopIsFast = false;
         if (countdownSource != null && countdownSource.isPlaying)
             countdownSource.Stop();
+    }
+
+    private void ResetC4AudioState()
+    {
+        StopCountdownLoop();
+        c4EscapeSequenceActive = false;
+        c4WarningTwoPlayed = false;
+        c4RegularLoopStarted = false;
+        c4FastLoopStarted = false;
+        c4TimeoutExplosionPlayed = false;
+        c4EscapeElapsed = 0f;
+        countdownLoopVolume = CountdownLoopVolume;
+    }
+
+    private void BeginC4EscapeSequence()
+    {
+        c4EscapeSequenceActive = true;
+        c4WarningTwoPlayed = false;
+        c4RegularLoopStarted = false;
+        c4FastLoopStarted = false;
+        c4TimeoutExplosionPlayed = false;
+        c4EscapeElapsed = 0f;
+
+        float warningOne = GetSfxLength(SfxId.C4Warning);
+        float warningTwo = GetSfxLength(SfxId.C4Warning2);
+        c4WarningOneLength = warningOne > 0.05f ? warningOne : 2.34f;
+        c4WarningTwoLength = warningTwo > 0.05f ? warningTwo : 1.56f;
+
+        StopCountdownLoop();
+        PlaySfx(SfxId.BombPlanted, 0.85f);
+        PlaySfx(SfxId.C4Warning, C4WarningVolume);
+    }
+
+    /// <summary>
+    /// C4 安放后的音频控制器：只读任务阶段和服务器同步的倒计时，不改玩法状态。
+    /// 安放瞬间：下包音 + 提示段 01 → 提示段 01 播完接提示段 02 → 接常规滴答 → 剩余时间进入最后 11 秒换急促滴答。
+    /// 若倒计时归零：停滴答并播最终爆炸音；全员及时撤离进入 EscapeCountdown：接急促滴答直到 EndingTeleport 的爆炸音。
+    /// </summary>
+    private void UpdateC4Audio(float dt)
+    {
+        if (sceneName != "Mission" || missionFlow == null || !missionFlow.IsSpawned)
+        {
+            if (c4EscapeSequenceActive)
+                ResetC4AudioState();
+            return;
+        }
+
+        MissionOneFlow.MissionStage stage = missionFlow.CurrentStage;
+        if (stage == MissionOneFlow.MissionStage.EscapeRun)
+        {
+            if (!c4EscapeSequenceActive)
+                BeginC4EscapeSequence();
+            UpdateC4EscapeRunAudio(dt);
+            return;
+        }
+
+        if (!c4EscapeSequenceActive) return;
+
+        // 离开撤离跑阶段：清掉 C4 序列标记；如果进入撤离读秒，要保证急促滴答已经接上。
+        c4EscapeSequenceActive = false;
+        c4WarningTwoPlayed = false;
+        c4RegularLoopStarted = false;
+        c4FastLoopStarted = false;
+        if (stage == MissionOneFlow.MissionStage.EscapeCountdown)
+        {
+            if (!countdownLoopIsFast)
+                StartCountdownLoop();
+        }
+        else if (stage != MissionOneFlow.MissionStage.EndingTeleport)
+        {
+            StopCountdownLoop();
+        }
+    }
+
+    private void UpdateC4EscapeRunAudio(float dt)
+    {
+        c4EscapeElapsed += Mathf.Max(0f, dt);
+
+        if (missionFlow.StageTimer <= 0f)
+        {
+            // Stage / StageTimer 是两个网络变量，刚进阶段的那一两帧可能先看到 0；给 0.2 秒同步宽限避免误爆炸音。
+            if (c4EscapeElapsed < 0.2f) return;
+            if (!c4TimeoutExplosionPlayed)
+            {
+                c4TimeoutExplosionPlayed = true;
+                StopCountdownLoop();
+                PlaySfx(SfxId.Explosion, 0.95f);
+            }
+            return;
+        }
+
+        if (!c4WarningTwoPlayed && c4EscapeElapsed >= c4WarningOneLength)
+        {
+            c4WarningTwoPlayed = true;
+            PlaySfx(SfxId.C4Warning2, C4WarningVolume);
+        }
+
+        if (c4WarningTwoPlayed && !c4RegularLoopStarted &&
+            c4EscapeElapsed >= c4WarningOneLength + c4WarningTwoLength)
+        {
+            c4RegularLoopStarted = true;
+            StartC4RegularLoop();
+        }
+
+        if (!c4FastLoopStarted && missionFlow.StageTimer <= missionFlow.C4FastTickLeadSeconds)
+        {
+            c4FastLoopStarted = true;
+            StartCountdownLoop();
+        }
     }
 
     private void UpdateCountdownAudio()
@@ -557,7 +700,7 @@ public sealed class GameAudioDirector : MonoBehaviour
     {
         float volume = CurrentSettings.sfxVolume;
         if (countdownSource != null)
-            countdownSource.volume = volume * CountdownLoopVolume;
+            countdownSource.volume = volume * countdownLoopVolume;
         for (int i = 0; i < sfxSources.Length; i++)
         {
             if (sfxSources[i] != null)
@@ -650,6 +793,7 @@ public sealed class GameAudioDirector : MonoBehaviour
 
             case SfxId.WaveStart: return "Audio/Sfx/Cues/wave_start";
             case SfxId.WaveClear: return "Audio/Sfx/Cues/wave_clear";
+            case SfxId.CountdownTick: return "Audio/Sfx/UI/ui_move";
             case SfxId.Explosion: return "Audio/Sfx/Cues/explosion";
             case SfxId.EndingChime: return "Audio/Sfx/Cues/ending_chime";
             case SfxId.C4Warning: return "Audio/Sfx/Cues/c4_warning_01";
@@ -668,6 +812,7 @@ public sealed class GameAudioDirector : MonoBehaviour
             case SfxId.KillSuper1: return "Audio/Sfx/Cues/kill_super_01";
             case SfxId.KillSuper2: return "Audio/Sfx/Cues/kill_super_02";
             case SfxId.BombPlanted: return "Audio/Sfx/Cues/bomb_planted";
+            case SfxId.C4Warning2: return "Audio/Sfx/Cues/c4_warning_02";
 
             default: return null;
         }

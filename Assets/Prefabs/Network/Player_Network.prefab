@@ -226,7 +226,7 @@ MonoBehaviour:
     reviveInvincibilitySeconds: 2
     baseSniperDamage: 4
     baseSniperCooldownSeconds: 1.4
-    minSniperCooldownSeconds: 0.25
+    minSniperCooldownSeconds: 0.05
     baseSniperPierce: 1
     sniperRange: 32
   barrettVisual: {fileID: 3892290383675552619}

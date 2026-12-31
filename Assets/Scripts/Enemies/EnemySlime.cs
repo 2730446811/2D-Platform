@@ -95,8 +95,8 @@ public class EnemySlime : Enemy
     [Tooltip("哪些层算墙。项目里 Wall 是第 6 层")]
     public LayerMask wallLayer = 1 << 6;
 
-    [Tooltip("额外算地面的层。项目里移动平台 / 单向平台是第 10 层")]
-    public LayerMask extraGroundLayers = 1 << 10;
+    [Tooltip("额外算地面的层。项目里陷阱是第 9 层（Spike），怪物可以站在陷阱上并持续受陷阱伤害；平台不再算怪物地面")]
+    public LayerMask extraGroundLayers = 1 << 9;
 
     [Tooltip("可以踩在对方头顶的史莱姆层（Enemy = 8）。只认活着的其他史莱姆，不会把蝙蝠当作台阶")]
     public LayerMask slimeSupportLayer = 1 << 8;
@@ -109,9 +109,6 @@ public class EnemySlime : Enemy
 
     [Tooltip("悬崖检测往下探的深度，要比身体半高略大")]
     public float ledgeCheckDepth = 0.6f;
-
-    [Tooltip("勾上后会在 Console 打每次起跳/转身原因")]
-    public bool debugHop;
 
     [Tooltip("落地检测往下探的距离")]
     public float groundCheckDistance = 0.1f;
@@ -146,13 +143,23 @@ public class EnemySlime : Enemy
     private int blockedCount;
 
     private float airborneUntil;
-    private readonly RaycastHit2D[] hits = new RaycastHit2D[8];
+    private readonly RaycastHit2D[] hits = new RaycastHit2D[16];
+    private readonly Collider2D[] supportHits = new Collider2D[8];
 
     private const float TurnCooldown = 0.15f;
     private const float FaceDeadZone = 0.25f;
     private const float MinHopAngle = 30f;
 
     // ═════════════════════════════ 基类钩子 ═════════════════════════════
+    /// <summary>服务器：MonsterSettings 在生成后写入跳间隔与起跳速度，并同步首跳计时和随机幅度。</summary>
+    public void ApplyServerTuning(float newHopInterval, float newHopSpeed)
+    {
+        hopInterval = Mathf.Max(0.05f, newHopInterval);
+        baseHopSpeed = Mathf.Max(0.1f, newHopSpeed);
+        hopSpeed = randomizeOnStart ? Jitter(baseHopSpeed, speedJitter, 0.2f) : baseHopSpeed;
+        nextHopTime = Time.time + HopInterval * Random.Range(0.15f, 1f);
+    }
+
     protected override void OnAwake()
     {
         rb.gravityScale = Mathf.Max(0.1f, gravityScale);
@@ -224,7 +231,6 @@ public class EnemySlime : Enemy
             if (wall || ledge)
             {
                 blockedCount++;
-                LogHop(wall ? "前方有墙，转身" : "前方是悬崖，转身");
                 nextTurnTime = 0f;
                 Turn(true);
 
@@ -306,7 +312,6 @@ public class EnemySlime : Enemy
         stuckCount++;
         nextTurnTime = 0f;
         nextHopTime = Time.time;
-        LogHop($"卡住（位移不足 {stuckDistance}）");
 
         if (!chasing)
             dir = Random.value < 0.5f ? -1 : 1;
@@ -328,7 +333,6 @@ public class EnemySlime : Enemy
         float speed = hopSpeed * 0.9f;
         rb.linearVelocity = new Vector2(dir * speed * 0.55f, speed);
         airborneUntil = Time.time + 0.05f;
-        LogHop("脱困跳");
         PlayJumpAudio();
     }
 
@@ -511,14 +515,12 @@ public class EnemySlime : Enemy
         float rad = hopAngle * Mathf.Deg2Rad;
         rb.linearVelocity = new Vector2(dir * Mathf.Cos(rad) * hopSpeed, Mathf.Sin(rad) * hopSpeed);
         airborneUntil = Time.time + 0.05f;
-        LogHop($"起跳 角度{hopAngle:F0}° 速度{hopSpeed:F1}");
         PlayJumpAudio();
     }
 
     private void PlayJumpAudio()
     {
         float pitch = Random.Range(0.94f, 1.06f);
-        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
         if (networkEnemy != null)
             networkEnemy.PlaySfxEverywhere(SfxId.EnemySlimeJump, 0.28f, pitch);
         else
@@ -562,7 +564,6 @@ public class EnemySlime : Enemy
 
             if (!globalAggroLock && Time.time - unreachableSince >= chaseUnreachableTime)
             {
-                LogHop("目标方向走不到，暂时放弃追击");
                 chasing = false;
                 lastSeenTime = -999f;
                 chaseCooldownUntil = Time.time + chaseRetryDelay;
@@ -639,10 +640,14 @@ public class EnemySlime : Enemy
         if (Physics2D.OverlapBox(center, size, 0f, mask) != null) return true;
         if (slimeSupportLayer.value == 0) return false;
 
-        Collider2D[] supports = Physics2D.OverlapBoxAll(center, size, 0f, slimeSupportLayer.value);
-        for (int i = 0; i < supports.Length; i++)
+        ContactFilter2D filter = new ContactFilter2D();
+        filter.useTriggers = Physics2D.queriesHitTriggers;
+        filter.useLayerMask = true;
+        filter.layerMask = slimeSupportLayer.value;
+        int supportCount = Physics2D.OverlapBox(center, size, 0f, filter, supportHits);
+        for (int i = 0; i < supportCount; i++)
         {
-            if (IsOtherLivingSlime(supports[i])) return true;
+            if (IsOtherLivingSlime(supportHits[i])) return true;
         }
         return false;
     }
@@ -694,11 +699,11 @@ public class EnemySlime : Enemy
         // 原地反复转身或直接起跳，看起来就像浮在半空。
         if (slimeSupportLayer.value == 0) return true;
 
-        RaycastHit2D[] slimeHits = Physics2D.RaycastAll(
-            origin, Vector2.down, distance, slimeSupportLayer.value);
-        for (int i = 0; i < slimeHits.Length; i++)
+        int slimeHitCount = Physics2D.RaycastNonAlloc(
+            origin, Vector2.down, hits, distance, slimeSupportLayer.value);
+        for (int i = 0; i < slimeHitCount; i++)
         {
-            if (IsOtherLivingSlime(slimeHits[i].collider)) return false;
+            if (IsOtherLivingSlime(hits[i].collider)) return false;
         }
         return true;
     }
@@ -722,12 +727,6 @@ public class EnemySlime : Enemy
             if (p.name == name && p.type == type) return true;
 
         return false;
-    }
-
-    private void LogHop(string why)
-    {
-        if (!debugHop) return;
-        Debug.Log($"[Slime] {why}  朝向={(dir > 0 ? "右" : "左")}  位置={rb.position}", this);
     }
 
     // ═════════════════════════════ 调试 ═════════════════════════════

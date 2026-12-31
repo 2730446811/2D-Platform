@@ -67,16 +67,10 @@ public class PlayerAttack : MonoBehaviour
     [Tooltip("命中特效自动销毁时间（秒）")]
     [Min(0.01f)] public float hitEffectLife = 0.5f;
 
-    // ───────────────────────────── ⑥ 调试输出 ─────────────────────────────
-    [Header("⑥ 调试输出 Debug Log")]
-    [Tooltip("在 Console 打印每次命中的对象和剩余血量；整次攻击一个都没打到时，打印判定盒的位置、大小和层掩码。\n" +
-             "排查「打了不掉血」时保持开启，确认没问题后可以关掉")]
-    public bool debugHits = true;
-
-    // ───────────────────────────── ⑦ 调试 ─────────────────────────────
-    [Header("⑦ 调试 Debug")]
-    [Tooltip("没选中 Player 时也画一层淡的判定框，调参数好找。项目后期可以关掉")]
-    public bool alwaysShowGizmo = true;
+    // ───────────────────────────── ⑥ 调试 ─────────────────────────────
+    [Header("⑥ 调试 Debug")]
+    [Tooltip("没选中 Player 时也画一层淡的判定框，调参数好找。默认关闭，选中角色时仍会显示判定框")]
+    public bool alwaysShowGizmo = false;
 
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private PlayerController pc;
@@ -92,7 +86,8 @@ public class PlayerAttack : MonoBehaviour
     private float winEnd;
     private bool inAttack;
     private bool windowDone;
-    private int hitCountThisAttack;   // 本次攻击打中几个目标，用来判断「空挥」
+    private bool windowScanned;
+    private float lastSeenAttackStartTime = -1f;
     private int attackSwingId;        // 每次新挥砍递增，服务器用它做同一次挥砍内的目标去重和回血次数上限
 
     /// <summary>当前朝向：1 = 右，-1 = 左。优先看 SpriteRenderer.flipX。</summary>
@@ -134,36 +129,91 @@ public class PlayerAttack : MonoBehaviour
     {
         if (!autoDrive || pc == null) return;
 
+        float currentStart = pc.AttackStartTime;
+        bool newAttack = currentStart > 0f && currentStart > lastSeenAttackStartTime + 0.00001f;
+
         if (!pc.IsAttacking)
         {
-            if (inAttack) ResetWindow();
+            if (inAttack)
+            {
+                FinishPendingScanIfNeeded();
+                ResetWindow();
+            }
+
+            // 极高攻速时整次攻击可能在一帧内开始并结束（Update 没来得及看到 IsAttacking）。
+            // 用控制器记录的攻击起始时刻兜底：补记一次挥砍并立即结算一次判定。
+            if (newAttack)
+            {
+                lastSeenAttackStartTime = currentStart;
+                attackStart = currentStart;
+                windowDone = false;
+                windowScanned = false;
+                hitOnce.Clear();
+                unchecked { attackSwingId++; }
+                ResolveWindow();
+
+                float t = Time.time - attackStart;
+                if (t >= winStart)
+                {
+                    windowScanned = true;
+                    Scan();
+                    windowDone = true;
+                }
+            }
             return;
         }
 
-        if (!inAttack)
+        if (!inAttack || newAttack)
         {
+            if (inAttack)
+            {
+                FinishPendingScanIfNeeded();
+                ResetWindow();
+            }
+
             inAttack = true;
             windowDone = false;
+            windowScanned = false;
             hitOnce.Clear();
-            hitCountThisAttack = 0;
             unchecked { attackSwingId++; }
 
-            // 用控制器记录的起始时刻，比在这里取 Time.time 准一帧
-            attackStart = pc.AttackStartTime;
+            lastSeenAttackStartTime = currentStart;
+            attackStart = currentStart;
             ResolveWindow();
         }
         if (windowDone) return;
 
-        float t = Time.time - attackStart;
-        if (t > winEnd)
+        float elapsed = Time.time - attackStart;
+        if (elapsed < winStart) return;
+
+        if (elapsed <= winEnd)
         {
-            windowDone = true;
-            if (debugHits && hitCountThisAttack == 0) LogWhiff();
+            windowScanned = true;
+            Scan();
             return;
         }
-        if (t < winStart) return;
 
+        // 攻速极高时判定窗口可能短于一帧：窗口结束时若还没扫过，补一次扫描，避免整刀空挥。
+        if (!windowScanned)
+        {
+            windowScanned = true;
+            Scan();
+        }
+        windowDone = true;
+    }
+
+    private void FinishPendingScanIfNeeded()
+    {
+        if (!inAttack || windowScanned || windowDone) return;
+
+        // 冲刺取消攻击时会在判定窗口前把 IsAttacking 清掉，此时 elapsed < winStart，不补扫；
+        // 自然结束或被帧率跳过的攻击则会补上最后一次判定。
+        float elapsed = Time.time - attackStart;
+        if (elapsed < winStart) return;
+
+        windowScanned = true;
         Scan();
+        windowDone = true;
     }
 
     /// <summary>
@@ -173,7 +223,10 @@ public class PlayerAttack : MonoBehaviour
     private void ResolveWindow()
     {
         float len = Mathf.Max(0.01f, pc.AttackClipLength);
-        float intervalScale = Mathf.Clamp(pc.AttackIntervalScale, 0.1f, 1f);
+        float intervalScale = Mathf.Clamp(
+            pc.AttackIntervalScale,
+            UpgradeCatalog.MinMeleeAttackIntervalScale,
+            1f);
 
         if (useFrameWindow)
         {
@@ -202,9 +255,9 @@ public class PlayerAttack : MonoBehaviour
     {
         inAttack = false;
         windowDone = false;
+        windowScanned = false;
         attackStart = 0f;
         hitOnce.Clear();
-        hitCountThisAttack = 0;
     }
 
     // ═════════════════════════════ 判定 ═════════════════════════════
@@ -258,9 +311,8 @@ public class PlayerAttack : MonoBehaviour
             // 这里以前是 SendMessage("TakeDamage", damage) 兜底，但那是个「永远不会生效」的分支：
             // Unity 的 SendMessage 只能传一个参数，而敌人脚本的签名是 TakeDamage(int, Vector2)，
             // 参数个数对不上就直接被丢掉，还不报错。所以打不中时是完全静默的。
-            if (debugHits)
-                Debug.LogWarning($"[攻击] 打到了 {col.name}（{col.GetType().Name}），" +
-                                 "但它和它父级上都没有实现 IDamageable 的脚本，这次没造成伤害。", col);
+            Debug.LogWarning($"[攻击] 打到了 {col.name}（{col.GetType().Name}），" +
+                             "但它和它父级上都没有实现 IDamageable 的脚本，这次没造成伤害。", col);
             return;
         }
 
@@ -285,7 +337,7 @@ public class PlayerAttack : MonoBehaviour
                     finalDamage, transform.position, requestImpulse, NetworkManager.Singleton.LocalClientId,
                     criticalHit: false, source: DamageSource.Melee);
             }
-            else if (debugHits)
+            else
             {
                 Debug.LogWarning("[攻击] 联机敌人只能由拥有 NetworkPlayer 的玩家发起服务器命中请求。", col);
             }
@@ -310,20 +362,6 @@ public class PlayerAttack : MonoBehaviour
                 Vector2 dir = new Vector2(Facing, knockbackUp).normalized;
                 body.AddForce(dir * knockback, ForceMode2D.Impulse);
             }
-        }
-
-        hitCountThisAttack++;
-
-        if (debugHits)
-        {
-            if (networkManaged)
-            {
-                Debug.Log($"[攻击] 命中 {col.name}，已向服务器请求结算（swing={attackSwingId}）", col);
-            }
-            else if (target is Enemy enemy)
-                Debug.Log($"[攻击] 命中 {col.name} → 剩 HP {enemy.CurrentHp}/{enemy.MaxHp}", enemy);
-            else
-                Debug.Log($"[攻击] 命中 {col.name}（{target.GetType().Name}）", col);
         }
 
         if (hitEffectPrefab != null)
@@ -352,16 +390,6 @@ public class PlayerAttack : MonoBehaviour
             if (mb is IDamageable d) return d;
 
         return null;
-    }
-
-    /// <summary>整次攻击一下都没打到时打印一次，用来区分「判定没生效」和「判定生效但够不着」。</summary>
-    private void LogWhiff()
-    {
-        Vector2 c = GetBoxCenter();
-        Vector2 size = GetScaledBoxSize();
-        Debug.Log($"[攻击] 本次判定 0 命中。盒子中心 ({c.x:F2}, {c.y:F2})，" +
-                  $"尺寸 {size.x:F2}×{size.y:F2}，攻击范围倍率 {CurrentRangeScale:F2}，层掩码 {hitLayers.value}，" +
-                  $"判定窗口 {winStart:F3}~{winEnd:F3}s（时长 {(winEnd - winStart):F3}s）", this);
     }
 
     /// <summary>

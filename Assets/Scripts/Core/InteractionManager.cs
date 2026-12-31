@@ -65,11 +65,6 @@ public class InteractionManager : MonoBehaviour
              "只有「必须站定听完」的过场对话再打开")]
     public bool lockInputWhileOpen = false;
 
-    // ───────────────────────────── ③ 调试 ─────────────────────────────
-    [Header("③ 调试 Debug")]
-    [Tooltip("交互、翻页、关闭时各打一行 Console。排查「按 E 没反应」时打开")]
-    public bool debugLog;
-
     // ───────────────────────────── 状态 ─────────────────────────────
     private InputAction interactAction;
     private InputAction cancelAction;   // ESC：面板开着时直接关，不用翻到底
@@ -332,9 +327,6 @@ public class InteractionManager : MonoBehaviour
             player.InputLocked = true;
             lockApplied = true;
         }
-
-        if (debugLog)
-            Debug.Log($"[InteractionManager] 打开「{(current != null ? current.name : "?")}」，共 {pages.Length} 页", this);
     }
 
     private void Advance()
@@ -351,8 +343,6 @@ public class InteractionManager : MonoBehaviour
 
         dialogText.text = pages[pageIndex];
         GameAudio.PlaySfx(SfxId.DialogPage, 0.5f);
-
-        if (debugLog) Debug.Log($"[InteractionManager] 翻到第 {pageIndex + 1} / {pages.Length} 页", this);
     }
 
     public void CloseDialog()
@@ -373,8 +363,6 @@ public class InteractionManager : MonoBehaviour
             player.InputLocked = false;
             lockApplied = false;
         }
-
-        if (debugLog) Debug.Log("[InteractionManager] 关闭面板", this);
     }
 
     /// <summary>对话期间目标被删掉、被关掉，或者玩家走远了：面板要跟着关，不能留一块没人管的 UI。</summary>

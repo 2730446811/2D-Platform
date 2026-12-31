@@ -160,6 +160,9 @@ public class PlayerHealthBar : MonoBehaviour
     private bool warnedNoPlayer;      // 「找不到玩家」只提醒一次，别每半秒刷一行
     private bool hadPlayer;           // 曾经绑定过玩家；退出 Play 时引用被销毁，不再报“找不到玩家”
     private string cachedText;
+    private int cachedTextHp = int.MinValue;
+    private int cachedTextMaxHp = int.MinValue;
+    private string cachedTextFormat;
     private bool textOwned;           // 脚本当前是否在接管文字（用来检测「刚放手 / 刚接管」的那一帧）
     private string textBeforeOwn;     // 接管之前 HealthText 里原本写的内容，放手时还给你
 
@@ -335,12 +338,19 @@ public class PlayerHealthBar : MonoBehaviour
 
         if (!show || string.IsNullOrEmpty(textFormat)) return;
 
-        string s = string.Format(textFormat, hp, maxHp);
-        // TMP 每改一次 text 就要重排一次整段文字，所以先比一下，没变就不塞
-        if (s != cachedText)
+        // 血量、上限和格式都没变化时不用每帧重新格式化字符串，只有变化才生成新文本。
+        if (cachedText == null || hp != cachedTextHp || maxHp != cachedTextMaxHp || textFormat != cachedTextFormat)
         {
-            valueText.text = s;
-            cachedText = s;
+            cachedTextHp = hp;
+            cachedTextMaxHp = maxHp;
+            cachedTextFormat = textFormat;
+            string s = string.Format(textFormat, hp, maxHp);
+            // TMP 每改一次 text 就要重排一次整段文字，所以先比一下，没变就不塞
+            if (s != cachedText)
+            {
+                valueText.text = s;
+                cachedText = s;
+            }
         }
     }
 
@@ -359,6 +369,9 @@ public class PlayerHealthBar : MonoBehaviour
 
         textOwned = false;
         cachedText = null;
+        cachedTextHp = int.MinValue;
+        cachedTextMaxHp = int.MinValue;
+        cachedTextFormat = null;
 
         if (Application.isPlaying) valueText.alpha = 1f;
     }

@@ -47,37 +47,49 @@ public class LobbyInvitePanel : MonoBehaviour
     [Range(0.1f, 1f)]
     [SerializeField] private float unselectedTabBrightness = 0.65f;
 
-    [Header("网络可达性检测（临时预检）")]
-    [Tooltip("这里只做一次 TCP 可达性探测；正式接入房间服务后，换成房间服务的健康检查地址。")]
-    [SerializeField] private string probeHost = "www.baidu.com";
-    [SerializeField] private int probePort = 443;
-    [Min(100)]
-    [SerializeField] private int probeTimeoutMilliseconds = 3000;
-
-    [Header("房间查询（当前为局域网发现）")]
+    [Header("局域网房间发现")]
     [Tooltip("UDP 房间发现的端口，需要和 LanRoomBeacon 的 Discovery Port 一致。")]
     [SerializeField] private int roomDiscoveryPort = LanRoomDirectory.DefaultDiscoveryPort;
     [Min(100)]
     [SerializeField] private int roomQueryTimeoutMilliseconds = 1200;
 
-    [Header("联机入口（同机直连测试）")]
+    [Header("局域网联机入口")]
     [SerializeField] private Button hostButton;
     [SerializeField] private Button joinButton;
-    [Tooltip("加入时连接的大厅地址。同一台电脑双开用 127.0.0.1；局域网测试时填房主的 IP。")]
+    [Tooltip("加入页里玩家可编辑的房主 IP 输入框；选中的房间或搜索到的第一个房间会自动填进来。")]
+    [SerializeField] private TMP_InputField joinAddressInput;
+    [Tooltip("输入框为空或场景里没接输入框时的兜底地址。同一台电脑双开用 127.0.0.1。")]
     [SerializeField] private string joinAddress = "127.0.0.1";
+
+    [Header("文案配置")]
+    [Tooltip("大厅邀请面板所有玩家可见说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
 
     private bool listenersBound;
     private string hostRoomInitialText;
     private string joinRoomInitialText;
     private Color singleTabBaseColor = Color.white;
     private Color multiTabBaseColor = Color.white;
-    private CancellationTokenSource probeCts;
-    private int probeVersion;
+    private CancellationTokenSource queryCts;
+    private int queryVersion;
     private bool multiPlayerReady;
     private bool showingNetworkState;
     private bool networkWasListening;
     private bool lastNetworkWasServer;
     private int lastNetworkPlayerCount = -1;
+    private string lastJoinAddress = "127.0.0.1";
 
     private void Awake()
     {
@@ -91,7 +103,15 @@ public class LobbyInvitePanel : MonoBehaviour
         singleTabBaseColor = GetGraphicColor(singleTabButton);
         multiTabBaseColor = GetGraphicColor(multiTabButton);
 
+        if (joinAddressInput != null)
+        {
+            joinAddressInput.text = string.IsNullOrWhiteSpace(joinAddress) ? "127.0.0.1" : joinAddress.Trim();
+            lastJoinAddress = joinAddressInput.text;
+        }
+
         BindListeners();
+        if (TextConfig == null)
+            Debug.LogWarning("[LobbyInvitePanel] 未找到 Assets/Resources/Config/GameTextConfig.asset，邀请面板说明文案将使用场景占位文字。", this);
         if (hideOnAwake)
             gameObject.SetActive(false);
     }
@@ -107,12 +127,12 @@ public class LobbyInvitePanel : MonoBehaviour
     private void OnDisable()
     {
         if (IsAnyOpen) IsAnyOpen = false;
-        CancelProbe();
+        CancelPendingQuery();
     }
 
     private void OnDestroy()
     {
-        CancelProbe();
+        CancelPendingQuery();
     }
 
     private void BindListeners()
@@ -156,7 +176,7 @@ public class LobbyInvitePanel : MonoBehaviour
 
     private void ShowOnlineMode(bool isServer)
     {
-        CancelProbe();
+        CancelPendingQuery();
         multiPlayerReady = false;
         showingNetworkState = true;
         networkWasListening = true;
@@ -174,25 +194,35 @@ public class LobbyInvitePanel : MonoBehaviour
         ApplyTabVisual(false);
         LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
         ApplyNetworkStateText(isServer, commands != null ? commands.ConnectedClientCount : 0);
-        Debug.Log("[LobbyInvitePanel] 当前标签：多人（保持当前联机模式）。", this);
     }
 
     private void ApplyNetworkStateText(bool isServer, int count)
     {
+        GameTextConfig cfg = TextConfig;
         if (isServer)
         {
-            SetHostText(
-                $"当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}\n\n" +
-                (count > 1 ? "其他玩家已加入。" : "等待其他玩家加入……") +
-                $"\n\n加入地址：{joinAddress}");
-            SetJoinText("当前作为房主运行，\n无需加入其他房间。");
+            string statusText = count > 1
+                ? HostText(cfg?.inviteHostOtherJoinedText)
+                : HostText(cfg?.inviteHostWaitingText);
+            LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
+            ushort hostPort = commands != null && commands.IsListening
+                ? commands.HostPort
+                : LobbyNetworkCommands.DefaultPort;
+            SetHostText(HostFormatted(cfg?.inviteHostOnlineFormat,
+                count,
+                LobbyNetworkCommands.MaxPlayers,
+                statusText,
+                LanNetworkUtility.FormatLocalIPv4List(),
+                hostPort));
+            SetJoinText(JoinText(cfg?.inviteJoinHostSideText));
         }
         else
         {
-            SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
+            string address = string.IsNullOrWhiteSpace(lastJoinAddress) ? "127.0.0.1" : lastJoinAddress;
+            SetHostText(HostText(cfg?.inviteHostClientSideText));
             SetJoinText(count >= 1
-                ? $"已连接房主。\n当前房间人数：{count} / {LobbyNetworkCommands.MaxPlayers}"
-                : "正在连接房主：\n" + joinAddress + "……");
+                ? JoinFormatted(cfg?.inviteJoinConnectedFormat, count, LobbyNetworkCommands.MaxPlayers)
+                : JoinFormatted(cfg?.inviteJoinConnectingFormat, address));
         }
     }
 
@@ -205,7 +235,7 @@ public class LobbyInvitePanel : MonoBehaviour
 
     private void ShowSingleTab()
     {
-        CancelProbe();
+        CancelPendingQuery();
         multiPlayerReady = false;
         showingNetworkState = false;
         networkWasListening = false;
@@ -216,69 +246,40 @@ public class LobbyInvitePanel : MonoBehaviour
             bodyText.gameObject.SetActive(true);
 
         ApplyTabVisual(true);
-        Debug.Log("[LobbyInvitePanel] 当前标签：单人。", this);
     }
 
     private void ShowMultiTab()
     {
-        CancelProbe();
-        multiPlayerReady = false;
+        CancelPendingQuery();
+        multiPlayerReady = true;
         showingNetworkState = false;
         networkWasListening = false;
         SetNetworkButtonsVisible(true);
         SetMultiPagesVisible(true);
-        SetNetworkButtonsInteractable(false);
+        SetNetworkButtonsInteractable(true);
         RestoreRoomInitialTexts();
+        GameTextConfig cfg = TextConfig;
+        SetHostText(HostFormatted(cfg?.inviteHostIdleFormat,
+            LanNetworkUtility.FormatLocalIPv4List(),
+            LobbyNetworkCommands.DefaultPort));
 
         if (bodyText != null)
             bodyText.gameObject.SetActive(false);
 
         ApplyTabVisual(false);
-        Debug.Log("[LobbyInvitePanel] 当前标签：多人，开始联网检测。", this);
 
-        probeCts = new CancellationTokenSource();
-        int version = probeVersion;
-        _ = ProbeNetworkAsync(version, probeCts.Token);
+        SetJoinText(JoinText(cfg?.inviteJoinSearchingText));
+        queryCts = new CancellationTokenSource();
+        int version = queryVersion;
+        _ = QueryRoomsAsync(version, queryCts.Token);
     }
 
-    private async Task ProbeNetworkAsync(int version, CancellationToken token)
+    /// <summary>
+    /// 局域网联机不依赖外网连通性：直接发 UDP 房间查询即可，
+    /// 避免没有外网的局域网环境下被“外网可达性探测”误拦住。
+    /// </summary>
+    private async Task QueryRoomsAsync(int version, CancellationToken token)
     {
-        NetworkReachabilityProbe.Result result;
-        try
-        {
-            result = await NetworkReachabilityProbe.CheckAsync(
-                probeHost, probePort, probeTimeoutMilliseconds, token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            result = new NetworkReachabilityProbe.Result(false, ex.Message);
-        }
-
-        // 用户可能在等待期间切回单人页、关闭面板或重新点了“多人”。
-        if (version != probeVersion || !gameObject.activeInHierarchy)
-            return;
-
-        if (!result.Connected)
-        {
-            multiPlayerReady = false;
-            SetNetworkButtonsInteractable(false);
-            SetHostText("无法创建房间。\n原因：" + result.Detail);
-            SetJoinText("无法加入房间。\n原因：" + result.Detail + "\n\n请检查网络后，重新点击“多人”重试。");
-
-            Debug.Log("[LobbyInvitePanel] 联网检测失败：" + result.Detail, this);
-            return;
-        }
-
-        multiPlayerReady = true;
-        SetNetworkButtonsInteractable(true);
-        SetJoinText("网络连接正常，正在搜索附近房间……");
-
-        Debug.Log("[LobbyInvitePanel] 联网检测通过，开始查询房间：" + result.Detail, this);
-
         LanRoomQueryResult query;
         try
         {
@@ -294,7 +295,7 @@ public class LobbyInvitePanel : MonoBehaviour
             query = LanRoomQueryResult.Failure(ex.Message);
         }
 
-        if (version != probeVersion || !gameObject.activeInHierarchy)
+        if (version != queryVersion || !gameObject.activeInHierarchy)
             return;
 
         ShowRoomQueryResult(query);
@@ -303,41 +304,50 @@ public class LobbyInvitePanel : MonoBehaviour
     private void ShowRoomQueryResult(LanRoomQueryResult query)
     {
         if (joinRoomText == null) return;
+        GameTextConfig cfg = TextConfig;
 
         if (!query.Succeeded)
         {
-            SetJoinText("搜索房间失败。\n原因：" + query.Error + "\n\n请稍后重新点击“多人”重试。");
+            SetJoinText(JoinFormatted(cfg?.inviteJoinSearchFailedFormat, query.Error));
             Debug.LogWarning("[LobbyInvitePanel] 房间查询失败：" + query.Error, this);
             return;
         }
 
         if (query.Rooms.Count == 0)
         {
-            SetJoinText("未发现附近房间。\n\n请先让房主创建房间，然后再点“多人”刷新。");
-            Debug.Log("[LobbyInvitePanel] 房间查询完成：没有发现房间。", this);
+            SetJoinText(JoinFormatted(cfg?.inviteJoinNoRoomsFormat,
+                roomDiscoveryPort,
+                LobbyNetworkCommands.DefaultPort));
             return;
         }
 
         const int maxShown = 5;
         int shown = Math.Min(query.Rooms.Count, maxShown);
         var sb = new StringBuilder();
-        sb.Append("检测到 ").Append(query.Rooms.Count).AppendLine(" 个房间：");
+        sb.AppendLine(JoinFormatted(cfg?.inviteJoinRoomsHeaderFormat, query.Rooms.Count));
 
         for (int i = 0; i < shown; i++)
         {
             LanRoomInfo room = query.Rooms[i];
-            sb.Append(i + 1).Append(". ").Append(room.roomName)
-              .Append("  ").Append(room.playerCount).Append('/').Append(room.maxPlayers).AppendLine(" 人");
-            sb.Append("   房主：").Append(room.hostName).AppendLine();
-            sb.Append("   任务：").AppendLine(room.missionName);
+            sb.AppendLine(JoinFormatted(cfg?.inviteJoinRoomEntryFormat,
+                i + 1,
+                room.roomName,
+                room.playerCount,
+                room.maxPlayers,
+                room.hostName,
+                room.address,
+                room.missionName));
         }
 
         if (query.Rooms.Count > shown)
-            sb.Append("……还有 ").Append(query.Rooms.Count - shown).AppendLine(" 个房间未显示。");
+            sb.AppendLine(JoinFormatted(cfg?.inviteJoinRoomsOverflowFormat, query.Rooms.Count - shown));
 
+        // 自动把第一个搜到的房间 IP 填进加入地址，玩家直接点“加入”即可；
+        // 也可以手动改输入框换成别的房间 IP。
+        SetJoinAddressText(query.Rooms[0].address);
+        sb.AppendLine().Append(JoinText(cfg?.inviteJoinAutoFillText));
         SetJoinText(sb.ToString().TrimEnd());
 
-        Debug.Log($"[LobbyInvitePanel] 房间查询完成：发现 {query.Rooms.Count} 个房间。", this);
     }
 
     /// <summary>按钮“当房主”：把当前大厅交给 NetworkManager，生成本地房主玩家。</summary>
@@ -346,26 +356,26 @@ public class LobbyInvitePanel : MonoBehaviour
         if (!multiPlayerReady)
             return;
 
+        GameTextConfig cfg = TextConfig;
         LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
         if (commands == null)
         {
-            SetHostText("找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。");
+            SetHostText(HostText(cfg?.inviteMissingNetworkCommandsText));
             Debug.LogError("[LobbyInvitePanel] 找不到 LobbyNetworkCommands.Instance。", this);
             return;
         }
 
-        CancelProbe();
+        CancelPendingQuery();
         bool started = commands.StartHostLobby("0.0.0.0");
         if (!started)
         {
-            SetHostText("创建房间失败：\n" + commands.LastMessage);
+            SetHostText(HostFormatted(cfg?.inviteHostFailedFormat, commands.LastMessage));
             return;
         }
 
         BeginShowingNetworkState();
-        SetHostText("正在创建房间……");
-        SetJoinText("当前作为房主运行，\n无需加入其他房间。");
-        Debug.Log("[LobbyInvitePanel] 房主已启动，等待其他玩家加入。", this);
+        SetHostText(HostText(cfg?.inviteHostCreatingText));
+        SetJoinText(JoinText(cfg?.inviteJoinHostSideText));
         // 创建成功后收起面板，玩家才能看到任务台的交互提示并继续操作；再次打开会直接显示多人页。
         Close();
     }
@@ -376,26 +386,40 @@ public class LobbyInvitePanel : MonoBehaviour
         if (!multiPlayerReady)
             return;
 
+        GameTextConfig cfg = TextConfig;
         LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
         if (commands == null)
         {
-            SetJoinText("找不到大厅联机组件（NetworkBootstrap/LobbyNetworkCommands）。");
+            SetJoinText(JoinText(cfg?.inviteMissingNetworkCommandsText));
             Debug.LogError("[LobbyInvitePanel] 找不到 LobbyNetworkCommands.Instance。", this);
             return;
         }
 
-        CancelProbe();
-        bool started = commands.StartClientLobby(joinAddress);
+        CancelPendingQuery();
+        string rawAddress = joinAddressInput != null ? joinAddressInput.text : joinAddress;
+        if (!LanNetworkUtility.TryNormalizeIPv4(rawAddress, out string normalizedAddress))
+        {
+            string shown = string.IsNullOrWhiteSpace(rawAddress)
+                ? JoinText(cfg?.inviteEmptyAddressText)
+                : rawAddress.Trim();
+            SetJoinText(JoinFormatted(cfg?.inviteJoinInvalidAddressFormat, shown));
+            return;
+        }
+
+        if (joinAddressInput != null)
+            joinAddressInput.SetTextWithoutNotify(normalizedAddress);
+        lastJoinAddress = normalizedAddress;
+
+        bool started = commands.StartClientLobby(normalizedAddress);
         if (!started)
         {
-            SetJoinText("加入失败：\n" + commands.LastMessage);
+            SetJoinText(JoinFormatted(cfg?.inviteJoinFailedFormat, commands.LastMessage));
             return;
         }
 
         BeginShowingNetworkState();
-        SetHostText("当前作为客户端加入房间，\n不能同时创建房间。");
-        SetJoinText("正在连接房主：\n" + joinAddress + "……");
-        Debug.Log("[LobbyInvitePanel] 正在连接房主：" + joinAddress + "。", this);
+        SetHostText(HostText(cfg?.inviteHostClientSideText));
+        SetJoinText(JoinFormatted(cfg?.inviteJoinConnectingFormat, normalizedAddress));
         // 加入流程启动后同样收起面板，避免挡住任务台提示；再次打开会显示当前联机状态。
         Close();
     }
@@ -444,11 +468,11 @@ public class LobbyInvitePanel : MonoBehaviour
             showingNetworkState = false;
             networkWasListening = false;
             multiPlayerReady = false;
-            SetHostText("联机已停止。\n可重新点击“多人”重试。");
-            SetJoinText("联机已停止。\n可重新点击“多人”重试。");
+            string stoppedText = TextConfig?.inviteStoppedText;
+            SetHostText(HostText(stoppedText));
+            SetJoinText(JoinText(stoppedText));
             SetNetworkButtonsInteractable(false);
 
-            Debug.Log("[LobbyInvitePanel] 联机已停止。", this);
         }
     }
 
@@ -476,6 +500,42 @@ public class LobbyInvitePanel : MonoBehaviour
             joinRoomText.text = joinRoomInitialText;
     }
 
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (FormatException)
+        {
+            Debug.LogWarning("[LobbyInvitePanel] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
+        }
+    }
+
+    private string HostFormatted(string format, params object[] args)
+    {
+        string text = FormatText(format, args);
+        return string.IsNullOrEmpty(text) ? (hostRoomInitialText ?? string.Empty) : text;
+    }
+
+    private string JoinFormatted(string format, params object[] args)
+    {
+        string text = FormatText(format, args);
+        return string.IsNullOrEmpty(text) ? (joinRoomInitialText ?? string.Empty) : text;
+    }
+
+    private string HostText(string value)
+    {
+        return string.IsNullOrEmpty(value) ? (hostRoomInitialText ?? string.Empty) : value;
+    }
+
+    private string JoinText(string value)
+    {
+        return string.IsNullOrEmpty(value) ? (joinRoomInitialText ?? string.Empty) : value;
+    }
+
     private void SetHostText(string value)
     {
         if (hostRoomText != null)
@@ -488,6 +548,12 @@ public class LobbyInvitePanel : MonoBehaviour
             joinRoomText.text = value;
     }
 
+    private void SetJoinAddressText(string address)
+    {
+        if (joinAddressInput == null || string.IsNullOrWhiteSpace(address)) return;
+        joinAddressInput.SetTextWithoutNotify(address.Trim());
+    }
+
     private void SetNetworkButtonsInteractable(bool interactable)
     {
         if (hostButton != null)
@@ -496,14 +562,14 @@ public class LobbyInvitePanel : MonoBehaviour
             joinButton.interactable = interactable;
     }
 
-    private void CancelProbe()
+    private void CancelPendingQuery()
     {
-        probeVersion++;
-        if (probeCts != null)
+        queryVersion++;
+        if (queryCts != null)
         {
-            probeCts.Cancel();
-            probeCts.Dispose();
-            probeCts = null;
+            queryCts.Cancel();
+            queryCts.Dispose();
+            queryCts = null;
         }
     }
 

@@ -33,14 +33,12 @@ public static class AchievementRuntime
 
         string filePath = ResolveLocalFilePath();
         service = new AchievementService(new LocalAchievementBackend(filePath));
-        Debug.Log("[Achievements] 本地成就文件：" + filePath);
 
         service.Unlocked += OnUnlocked;
     }
 
     private static void OnUnlocked(string id)
     {
-        Debug.Log("[Achievements] 解锁：" + id + " " + AchievementIds.GetTitle(id));
     }
 
     private static string ResolveLocalFilePath()

@@ -156,7 +156,9 @@ public static class UpgradeCatalog
     public const float BaseCritDamagePercent = 150f;
     public const float CritChanceCapPercent = 100f;
     public const float CritDamageCapPercent = 500f;
-    public const float MinMeleeAttackIntervalScale = 0.25f;
+    /// <summary>攻速加成最多把间隔压到这个安全下限（防止零/负间隔与无限攻击）。</summary>
+    public const float MinMeleeAttackIntervalScale = 0.05f;
+    public const float MinSniperCooldownSeconds = 0.05f;
     public const float MaxMeleeRangeScale = 5f;
     public const int BloodthirstMaxTriggersPerSwing = 2;
     public const int BattleGrowthMaxHp = 10;
@@ -232,7 +234,7 @@ public static class UpgradeCatalog
             UpgradeRarity.Rare,
             UpgradeCategory.Ranged,
             UpgradeEffect.SniperCooldown,
-            12, 8, requiresSniper: true, integerSteps: false),
+            30, 8, requiresSniper: true, integerSteps: false),
         new UpgradeDefinition(
             IdSniperPierce,
             "穿透弹",
@@ -392,6 +394,20 @@ public static class UpgradeCatalog
         return null;
     }
 
+    /// <summary>热更后的基础主数值；没有热更覆盖时就是 UpgradeDefinition.Amount。</summary>
+    public static float BasePrimaryAmount(UpgradeDefinition definition)
+    {
+        if (definition == null) return 0f;
+        return HotUpdateRuntime.GetUpgradeAmount(definition.Id, definition.Amount);
+    }
+
+    /// <summary>热更后的基础副数值；没有热更覆盖时就是 UpgradeDefinition.SecondaryAmount。</summary>
+    public static float BaseSecondaryAmount(UpgradeDefinition definition)
+    {
+        if (definition == null) return 0f;
+        return HotUpdateRuntime.GetUpgradeSecondary(definition.Id, definition.SecondaryAmount);
+    }
+
     /// <summary>只乘一次全局倍率，不做取整；用于“数值值”显示和自定义倍率效果。</summary>
     public static float ScaleRaw(float baseValue, UpgradeDefinition definition, UpgradeScaling scaling)
     {
@@ -403,7 +419,7 @@ public static class UpgradeCatalog
     public static float EffectivePrimaryPerStack(UpgradeDefinition definition, UpgradeScaling scaling)
     {
         if (definition == null) return 0f;
-        float value = ScaleRaw(definition.Amount, definition, scaling);
+        float value = ScaleRaw(BasePrimaryAmount(definition), definition, scaling);
         if (definition.IntegerSteps)
             value = value <= 0f ? 0f : (float)Math.Ceiling(value - 0.0001f);
         return Math.Max(0f, value);
@@ -412,9 +428,10 @@ public static class UpgradeCatalog
     public static float EffectiveSecondaryPerStack(UpgradeDefinition definition, UpgradeScaling scaling)
     {
         if (definition == null) return 0f;
+        float baseValue = BaseSecondaryAmount(definition);
         float value = definition.ScalesWithLegendary
-            ? definition.SecondaryAmount * scaling.Multiplier
-            : definition.SecondaryAmount;
+            ? baseValue * scaling.Multiplier
+            : baseValue;
         return Math.Max(0f, value);
     }
 
@@ -445,11 +462,11 @@ public static class UpgradeCatalog
             case UpgradeEffect.DamagePercent:
                 return "所有武器伤害 +" + Format(primary, "0.#") + "%（同类相加）。";
             case UpgradeEffect.SniperCooldown:
-                return "狙击枪攻击间隔 -" + Format(primary, "0.#") + "%（同类相加，受最低间隔限制）。";
+                return "狙击枪攻击间隔 -" + Format(primary, "0.#") + "%（每层按当前间隔乘算，最低 0.05 秒）。";
             case UpgradeEffect.SniperPierce:
                 return "狙击枪可额外穿透 " + Format(primary, "0") + " 个敌人。";
             case UpgradeEffect.AttackSpeed:
-                return "所有武器攻击间隔 -" + Format(primary, "0.#") + "%（同类相加，受最低间隔限制）。";
+                return "所有武器攻击间隔 -" + Format(primary, "0.#") + "%（每层按当前间隔乘算，最低 0.05 倍 / 0.05 秒）。";
             case UpgradeEffect.CritChance:
                 return "暴击率 +" + Format(primary, "0.#") + " 个百分点（最高 100%；基础暴击伤害 150%）。";
             case UpgradeEffect.CritDamage:
@@ -461,7 +478,7 @@ public static class UpgradeCatalog
                 return "狙击枪击杀敌人回复 " + Format(primary, "0") + " 点生命。";
             case UpgradeEffect.DodgeShot:
                 return "冲刺（闪避）后 " + Format(secondary, "0.#") + " 秒内，下一发狙击攻击间隔 -" +
-                       Format(primary, "0.#") + "%（触发一次后消耗）。";
+                       Format(primary, "0.#") + "%（按当前间隔乘算，触发一次后消耗）。";
             case UpgradeEffect.MeleeRange:
                 return "近战攻击范围 ×" + Format(1f + primary / 100f, "0.##") +
                        "（每次升级独立乘区，上限 ×" + Format(MaxMeleeRangeScale, "0.##") + "）。";
@@ -473,10 +490,10 @@ public static class UpgradeCatalog
                        "（最多 +" + BattleGrowthMaxHp + "；不受数值！/操作！影响）。";
             case UpgradeEffect.SwapGun:
                 return "近战击杀后 " + Format(secondary, "0.#") + " 秒内，狙击枪攻击间隔 -" +
-                       Format(primary, "0.#") + "%（重复触发只刷新时间）。";
+                       Format(primary, "0.#") + "%（按当前间隔乘算，重复触发只刷新时间）。";
             case UpgradeEffect.SwapBlade:
                 return "狙击枪击杀后 " + Format(secondary, "0.#") + " 秒内，近战攻击间隔 -" +
-                       Format(primary, "0.#") + "%（重复触发只刷新时间）。";
+                       Format(primary, "0.#") + "%（按当前间隔乘算，重复触发只刷新时间）。";
             case UpgradeEffect.RangedDamageMark:
                 return "近战击杀后 " + Format(secondary, "0.#") + " 秒内，狙击枪伤害 +" +
                        Format(primary, "0.#") + "%（与伤害增幅同类相加，重复触发只刷新时间）。";

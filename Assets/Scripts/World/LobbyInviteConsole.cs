@@ -15,9 +15,6 @@ public class LobbyInviteConsole : MonoBehaviour
     [Tooltip("把 Hierarchy 里的 InvitePanel 拖到这里")]
     [SerializeField] private LobbyInvitePanel invitePanel;
 
-    [Tooltip("没绑定邀请面板时，每次按 E 会在 Console 打一行提示")]
-    public bool debugLog = true;
-
     private PlayerController player;
 
     private void Update()
@@ -63,11 +60,7 @@ public class LobbyInviteConsole : MonoBehaviour
         if (invitePanel != null)
         {
             invitePanel.Open();
-            return;
         }
-
-        if (debugLog)
-            Debug.Log("[LobbyInviteConsole] 还没绑定 InvitePanel。", this);
     }
 
     private void OnDrawGizmosSelected()

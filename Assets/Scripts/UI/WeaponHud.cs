@@ -70,7 +70,7 @@ public sealed class WeaponHud : MonoBehaviour
             }
         }
 
-        NetworkPlayer[] players = FindObjectsByType<NetworkPlayer>(FindObjectsSortMode.None);
+        NetworkPlayer[] players = FindObjectsByType<NetworkPlayer>(FindObjectsInactive.Exclude);
         for (int i = 0; i < players.Length; i++)
         {
             if (players[i] != null && players[i].IsOwner)

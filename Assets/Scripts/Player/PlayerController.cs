@@ -190,7 +190,7 @@ public class PlayerController : MonoBehaviour
 
     // 这里不再 new InputAction：键位全部集中在 GameInput 一处定义，
     // 这几个字段只是本地别名，让下面的读键代码短一点。
-    private InputAction moveAction, moveYAction, jumpAction, attackAction, hitAction, deadAction, dashAction, dropAction;
+    private InputAction moveAction, moveYAction, jumpAction, attackAction, dashAction, dropAction;
 
     private int hRun, hGrounded, hFalling, hAttack, hHit, hDead, hDash, hIsDashing;
     private bool hasDashBool;         // Animator 里有没有 IsDashing 这个布尔参数
@@ -206,7 +206,8 @@ public class PlayerController : MonoBehaviour
     private Collider2D groundCollider;   // 脚下踩着的那个碰撞体：判断是不是移动平台 / 单向平台
     private MovingPlatform ridePlatform; // 脚下踩着的移动平台（没有就是 null）
     private Vector2 platformVelocity;    // 平台这一步的速度（单位/秒），站上去时并进玩家速度
-    private bool dropRequested;          // 按了「下 + 空格」，等 FixedUpdate 处理
+    private bool dropRequested;          // 按了 S / 下方向键（或「下 + 空格」），等 FixedUpdate 处理
+    private bool dropJumpBuffered;       // 下穿请求里是否同时按了空格：没站在平台上时要把这一跳还回去
     private readonly RaycastHit2D[] groundHits = new RaycastHit2D[8];   // 落地检测复用，免得每帧分配数组
     private int jumpCount;
     private int facing = 1;
@@ -345,8 +346,6 @@ public class PlayerController : MonoBehaviour
         moveYAction = GameInput.MoveY;
         jumpAction = GameInput.Jump;
         attackAction = GameInput.Attack;
-        hitAction = GameInput.Hit;
-        deadAction = GameInput.Dead;
         dashAction = GameInput.Dash;
         dropAction = GameInput.Drop;
     }
@@ -371,6 +370,8 @@ public class PlayerController : MonoBehaviour
             moveY = 0f;
             buffer = 0f;
             attackBufferedUntil = 0f;
+            dropRequested = false;
+            dropJumpBuffered = false;
             SyncAnimator();
             return;
         }
@@ -382,14 +383,25 @@ public class PlayerController : MonoBehaviour
         float rawY = moveYAction.ReadValue<float>();
         moveY = Mathf.Abs(rawY) < 0.35f ? 0f : rawY;
 
-        // 冲刺中锁朝向：冲到一半按反方向键，人突然翻面看着很怪，等冲完再转
-        if (Mathf.Abs(moveX) > 0.01f && !dashing) facing = moveX > 0 ? 1 : -1;
+        // 冲刺与近战挥砍中锁朝向：冲到一半按反方向键，人突然翻面看着很怪，等冲完再转。
+        // 挥砍中翻面还会让攻击判定盒瞬间甩到身后，造成“刀挥出去却没伤害”的假丢伤害。
+        if (Mathf.Abs(moveX) > 0.01f && !dashing && !IsAttacking) facing = moveX > 0 ? 1 : -1;
 
-        // 「下 + 空格」= 从单向平台往下掉；只按空格才是跳。
-        // 组合键必须在这里就把跳跃拦掉，否则同一帧既下穿、又把 buffer 里的跳跃放出来，人会原地弹一下
-        bool dropCombo = jumpAction.WasPressedThisFrame() && dropAction.IsPressed();
-        if (dropCombo) dropRequested = true;
-        else if (jumpAction.WasPressedThisFrame()) buffer = jumpBuffer;
+        // 「S / 下方向键」单独按就能从平台往下掉；「下 + 空格」的旧组合保留。
+        // 同时按空格时要记下来：如果脚下不是可下穿平台，就把这一跳还给玩家，
+        // 否则在普通地面上按 S+空格会既不跳也不掉，按键像失灵。
+        bool jumpPressed = jumpAction.WasPressedThisFrame();
+        bool dropPressed = dropAction.WasPressedThisFrame();
+        bool dropCombo = dropPressed || (jumpPressed && dropAction.IsPressed());
+        if (dropCombo)
+        {
+            dropRequested = true;
+            dropJumpBuffered = jumpPressed;
+        }
+        else if (jumpPressed)
+        {
+            buffer = jumpBuffer;
+        }
 
         if (jumpAction.WasReleasedThisFrame()) CutJump();
 
@@ -422,9 +434,6 @@ public class PlayerController : MonoBehaviour
             else if (!uiMenuOpen && !dashing && TryAttack()) attackBufferedUntil = 0f;
         }
 
-        if (hitAction.WasPressedThisFrame()) { attackLockEnd = 0f; RestoreAttackAnimatorSpeed(); Trigger(hHit); }
-        if (deadAction.WasPressedThisFrame()) Die();
-
         SyncAnimator();
     }
 
@@ -452,10 +461,12 @@ public class PlayerController : MonoBehaviour
         if (dropRequested)
         {
             dropRequested = false;
+            bool jumpAlsoPressed = dropJumpBuffered;
+            dropJumpBuffered = false;
 
-            // 不在单向平台上（普通地面、空中），这一跳还给玩家 ——
-            // 否则按下 + 空格在平地上会「既不跳也不掉」，按键像失灵
-            if (!TryDropThrough()) buffer = jumpBuffer;
+            // 不在可下穿平台上（普通地面、空中），没有同时按空格就纯粹忽略；
+            // 如果同时按了空格，把这一跳还给玩家 —— 否则按下 + 空格在平地上会「既不跳也不掉」
+            if (!TryDropThrough() && jumpAlsoPressed) buffer = jumpBuffer;
         }
 
         // 读脚下平台这一步的速度，供 MoveHorizontally 并进目标速度。
@@ -979,13 +990,13 @@ public class PlayerController : MonoBehaviour
         return false;
     }
 
-    /// <summary>按「下 + 空格」时调用：正踩在单向平台上就让它临时放行。</summary>
+    /// <summary>按 S / 下方向键（或「下 + 空格」）时调用：正踩在单向平台或移动平台上就让它临时放行。</summary>
     private bool TryDropThrough()
     {
         if (!grounded || groundCollider == null || body == null) return false;
 
         var oneWay = groundCollider.GetComponentInParent<OneWayPlatform>();
-        if (oneWay == null) return false;      // 踩的是真地面，下键 + 空格不该有任何效果
+        if (oneWay == null) return false;      // 踩的是真地面，下键不应该有任何效果
 
         oneWay.DropThrough(body);
 
@@ -1075,7 +1086,7 @@ public class PlayerController : MonoBehaviour
 
         // 攻速提升/拔刀：压缩近战前后摇，并同步加速本次 Attack 动画；判定窗口由 PlayerAttack 按倍率换算。
         float intervalScale = weaponOwner != null
-            ? Mathf.Clamp(weaponOwner.MeleeAttackIntervalMultiplier, 0.1f, 1f)
+            ? Mathf.Clamp(weaponOwner.MeleeAttackIntervalMultiplier, UpgradeCatalog.MinMeleeAttackIntervalScale, 1f)
             : 1f;
         attackStartTime = Time.time;
         attackIntervalScale = intervalScale;

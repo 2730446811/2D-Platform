@@ -310,9 +310,13 @@ public class CameraFollow : MonoBehaviour
         float minY = minBounds.y + halfH;
         float maxY = maxBounds.y - halfH;
 
-        // 关卡比视野还小时不夹，否则会算出 min > max
+        // 范围框比当前视野还窄/矮时（小分辨率、超宽屏或范围框刚被压小），
+        // 不能让 min > max 导致整段边界检查被跳过、镜头直接脱离关卡；
+        // 这时把镜头固定在范围框中心，保证至少还锁在这个范围内。
         if (minX < maxX) p.x = Mathf.Clamp(p.x, minX, maxX);
+        else p.x = (minX + maxX) * 0.5f;
         if (minY < maxY) p.y = Mathf.Clamp(p.y, minY, maxY);
+        else p.y = (minY + maxY) * 0.5f;
     }
 
     private Vector3 SnapToPixel(Vector3 p)

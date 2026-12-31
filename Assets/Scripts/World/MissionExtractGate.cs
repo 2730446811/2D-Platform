@@ -88,7 +88,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         waitingPlayer = player;
         countingDown = true;
         remaining = Mathf.Max(0.1f, countdownSeconds);
-        Debug.Log("[MissionExtractGate] 单人进入撤离区，开始读秒。", this);
     }
 
     private void OnTriggerExit2D(Collider2D other)
@@ -162,7 +161,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         {
             if (wipeCountingDown)
             {
-                Debug.Log("[MissionExtractGate] 单机玩家恢复存活，取消任务失败读秒。");
                 wipeCountingDown = false;
                 wipeRemaining = 0f;
             }
@@ -173,8 +171,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         {
             wipeCountingDown = true;
             wipeRemaining = Mathf.Max(0.1f, wipeCountdownSeconds);
-            Debug.Log("[MissionExtractGate] 单机玩家倒下，任务失败，开始 "
-                + wipeRemaining.ToString("0.0") + " 秒读秒。");
         }
 
         wipeRemaining -= Time.deltaTime;
@@ -187,7 +183,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         wipeRemaining = 0f;
         QuestSession.Instance?.ServerReturnToAccepted();
         MissionRunTracker.CompleteFailure();
-        Debug.Log("[MissionExtractGate] 单机任务失败，加载 " + returnSceneName);
         SceneManager.LoadScene(returnSceneName);
     }
 
@@ -228,7 +223,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         {
             if (wipeCountingDown)
             {
-                Debug.Log("[MissionExtractGate] 有玩家恢复存活，取消任务失败读秒。");
                 wipeCountingDown = false;
                 wipeRemaining = 0f;
             }
@@ -239,8 +233,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         {
             wipeCountingDown = true;
             wipeRemaining = Mathf.Max(0.1f, wipeCountdownSeconds);
-            Debug.Log("[MissionExtractGate] 联机全员阵亡，任务失败，开始 "
-                + wipeRemaining.ToString("0.0") + " 秒读秒。");
         }
 
         wipeRemaining -= Time.deltaTime;
@@ -279,7 +271,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         used = true;
         wipeCountingDown = false;
         wipeRemaining = 0f;
-        Debug.Log("[MissionExtractGate] 联机全员阵亡，任务失败，房主已请求加载 " + returnSceneName, this);
     }
 
     /// <summary>
@@ -330,8 +321,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         {
             countingDown = true;
             remaining = Mathf.Max(0.1f, countdownSeconds);
-            Debug.Log("[MissionExtractGate] 联机存活玩家全部到齐（" + arrived + "/" + alive + "），开始 "
-                + remaining.ToString("0.0") + " 秒读秒。", this);
         }
 
         remaining -= Time.deltaTime;
@@ -361,7 +350,6 @@ public sealed class MissionExtractGate : MonoBehaviour
 
         used = true;
         MissionRunTracker.CompleteSuccess();
-        Debug.Log("[MissionExtractGate] 联机全员撤离成功，房主已请求加载 " + returnSceneName, this);
     }
 
     private IEnumerator ExtractSingle()
@@ -374,7 +362,6 @@ public sealed class MissionExtractGate : MonoBehaviour
         yield return null;
 
         MissionRunTracker.CompleteSuccess();
-        Debug.Log("[MissionExtractGate] 单人撤离成功，加载 " + returnSceneName, this);
         SceneManager.LoadScene(returnSceneName);
         waitingPlayer = null;
         transitioning = false;

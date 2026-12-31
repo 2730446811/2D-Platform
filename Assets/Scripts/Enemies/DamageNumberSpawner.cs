@@ -34,11 +34,6 @@ public class DamageNumberSpawner : MonoBehaviour
     [Tooltip("水平随机范围。连砍时数字不会叠在同一列；0 = 不随机")]
     [Min(0f)] public float xJitter = 0.12f;
 
-    // ───────────────────────────── ③ 调试 ─────────────────────────────
-    [Header("③ 调试 Debug")]
-    [Tooltip("每次掉血在 Console 打一行（掉了多少、剩多少）。排查「打不出飘字」时打开")]
-    public bool debugLog;
-
     // ───────────────────────────── 状态 ─────────────────────────────
     private Enemy enemy;
     private int lastHp;
@@ -101,9 +96,6 @@ public class DamageNumberSpawner : MonoBehaviour
         if (xJitter > 0f) pos.x += Random.Range(-xJitter, xJitter);
 
         DamageNumber.Spawn(prefab, pos, delta, fatal);
-
-        if (debugLog)
-            Debug.Log($"[DamageNumberSpawner] 「{name}」受击 -{delta}（{lastHp + delta} → {current}）{(fatal ? " 致命" : "")}", this);
     }
 
     // ═════════════════════════════ 编辑器辅助 ═════════════════════════════

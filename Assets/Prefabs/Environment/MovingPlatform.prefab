@@ -13,6 +13,7 @@ GameObject:
   - component: {fileID: 3438458359023318504}
   - component: {fileID: 6650436501690615387}
   - component: {fileID: 6193716098325061978}
+  - component: {fileID: 6193716098325061979}
   m_Layer: 10
   m_Name: MovingPlatform
   m_TagString: Untagged
@@ -185,3 +186,19 @@ MonoBehaviour:
   fallbackOffset: {x: 3, y: 0}
   speed: 1.8
   waitTime: 0.35
+--- !u!114 &6193716098325061979
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7078309753801357548}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 466ad7cd99a53784aa9c47a015f03ed2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::OneWayPlatform
+  standTolerance: 0.04
+  dropTime: 0.35
+  surfaceArc: 180
+  passThroughSides: 1

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 
@@ -71,12 +73,10 @@ public class Spike : MonoBehaviour
     [Tooltip("选中本物体时，在 Scene 视图画出每一格刺的范围。确认瓦片没漏、没画歪")]
     public bool showGizmos = true;
 
-    [Tooltip("扎到人时在 Console 打印一行。排查「踩上去不掉血」时打开")]
-    public bool debugHits = false;
-
     // ═════════════════════════════ 运行时 ═════════════════════════════
     private Tilemap tilemap;
     private float nextHitTime;
+    private readonly Dictionary<Enemy, float> enemyNextHitTime = new Dictionary<Enemy, float>();
 
     /// <summary>成功扎到玩家时触发（玩家, 伤害）。音效、镜头震动、成就统计挂这里。</summary>
     public event System.Action<PlayerHealth, int> PlayerHit;
@@ -102,13 +102,26 @@ public class Spike : MonoBehaviour
     private void TryHit(Collider2D other, Vector2 hitPoint)
     {
         if (!isActiveAndEnabled || damage <= 0) return;
+
+        PlayerHealth player = other.GetComponentInParent<PlayerHealth>();
+        if (player != null)
+        {
+            TryHitPlayer(player, hitPoint);
+            return;
+        }
+
+        Enemy enemy = other.GetComponentInParent<Enemy>();
+        if (enemy != null)
+            TryHitEnemy(enemy, hitPoint);
+    }
+
+    private void TryHitPlayer(PlayerHealth player, Vector2 hitPoint)
+    {
         if (Time.time < nextHitTime) return;
 
-        // 只认玩家：地面、墙、其他刺身上没有 PlayerHealth，直接跳过
-        PlayerHealth player = other.GetComponentInParent<PlayerHealth>();
         // 联机时每台机器都会跑自己这份 Spike；房主上的远端玩家只是影子，跳过它，
         // 由被扎的那台机器对自己的 Owner 结算。否则房主的刺会改影子并把它弹起来。
-        if (player == null || player.IsRemoteNetworkProxy || player.IsDead || player.IsInvincible) return;
+        if (player.IsRemoteNetworkProxy || player.IsDead || player.IsInvincible) return;
 
         if (ignoreWhileDashing)
         {
@@ -116,7 +129,7 @@ public class Spike : MonoBehaviour
             if (pc != null && pc.IsDashing) return;
         }
 
-        if (onlyFromAbove && !IsAbove(player, hitPoint)) return;
+        if (onlyFromAbove && !IsAbovePlayer(player, hitPoint)) return;
 
         // 先记冷却再扣血：TakeDamage 里可能触发死亡、播动画、连开协程，
         // 万一中间抛异常，也不至于下一帧又进来扣一次。
@@ -135,10 +148,37 @@ public class Spike : MonoBehaviour
             if (playBlood) SpawnBlood(player, hitPoint);
         }
 
-        if (debugHits)
-            Debug.Log($"[Spike] 扎到「{player.name}」，-{damage} HP，剩余 {player.CurrentHp}/{player.MaxHp}", this);
-
         PlayerHit?.Invoke(player, damage);
+    }
+
+    /// <summary>
+    /// 怪物和玩家一样会踩在地刺上受伤。伤害结算只在房主/本地 Host 做一次，
+    /// 客户端只通过 NetworkEnemy 的受击 RPC 收到表现；每只怪独立冷却，不会互相抢伤害。
+    /// </summary>
+    private void TryHitEnemy(Enemy enemy, Vector2 hitPoint)
+    {
+        if (enemy == null || enemy.IsDead) return;
+
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager != null && manager.IsListening && !manager.IsServer) return;
+
+        if (enemyNextHitTime.TryGetValue(enemy, out float nextTime) && Time.time < nextTime) return;
+        if (onlyFromAbove && !IsAboveEnemy(enemy, hitPoint)) return;
+
+        enemyNextHitTime[enemy] = Time.time + damageCooldown;
+
+        NetworkEnemy networkEnemy = enemy.GetComponent<NetworkEnemy>();
+        if (networkEnemy != null && networkEnemy.IsSpawned)
+        {
+            if (!networkEnemy.IsServer) return;
+            // ulong.MaxValue 表示无击杀者：陷阱击杀不记给任何玩家连杀/掉落，只正常扣血和死亡。
+            networkEnemy.ApplyAuthoritativeDamage(
+                damage, transform.position, Vector2.zero, ulong.MaxValue, false, DamageSource.Other);
+        }
+        else
+        {
+            enemy.TakeDamage(damage, transform.position);
+        }
     }
 
     private static Vector2 ContactPoint(Collision2D c)
@@ -148,19 +188,26 @@ public class Spike : MonoBehaviour
     }
 
     /// <summary>玩家脚底是否在接触点上方（即踩在刺尖上，而不是侧面撞上去）。</summary>
-    private bool IsAbove(PlayerHealth player, Vector2 hitPoint)
+    private bool IsAbovePlayer(PlayerHealth player, Vector2 hitPoint)
     {
-        Collider2D body = FindSolidBody(player);
+        Collider2D body = FindSolidBody(player.GetComponents<Collider2D>());
         float feetY = body != null ? body.bounds.min.y : player.transform.position.y;
         return feetY >= hitPoint.y - aboveTolerance;
     }
 
-    /// <summary>取玩家身上「非 Trigger」的碰撞体。攻击判定盒之类的 Trigger 不能拿来量身高。</summary>
-    private static Collider2D FindSolidBody(PlayerHealth player)
+    private bool IsAboveEnemy(Enemy enemy, Vector2 hitPoint)
     {
-        var cols = player.GetComponents<Collider2D>();
+        Collider2D body = FindSolidBody(enemy.GetComponentsInChildren<Collider2D>());
+        float feetY = body != null ? body.bounds.min.y : enemy.transform.position.y;
+        return feetY >= hitPoint.y - aboveTolerance;
+    }
+
+    /// <summary>取「非 Trigger」的碰撞体。攻击判定盒之类的 Trigger 不能拿来量身高。</summary>
+    private static Collider2D FindSolidBody(Collider2D[] cols)
+    {
+        if (cols == null) return null;
         foreach (var c in cols)
-            if (!c.isTrigger) return c;
+            if (c != null && !c.isTrigger) return c;
         return cols.Length > 0 ? cols[0] : null;
     }
 

@@ -97,7 +97,6 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
             EnterCurrentScene();
         }
 
-        Debug.Log($"[NetworkPlayer] Spawned owner={OwnerClientId} local={local} server={IsServer} controller={controller != null && controller.enabled}");
     }
 
     /// <summary>
@@ -150,6 +149,14 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         ServerMarkDamaged();
 
         HealthAppliedRpc(health.CurrentHp, popUp, health.IsDead);
+    }
+
+    /// <summary>C4 倒计时归零时由服务器调用：无视所有保命效果直接阵亡，并把结果同步给各客户端。</summary>
+    public void ServerKillByC4()
+    {
+        if (!IsServer || !IsSpawned || health == null || health.IsDead) return;
+        health.ServerKillIgnoreSaves();
+        HealthAppliedRpc(0, false, true);
     }
 
     /// <summary>Owner 本机遇到地刺/冲刺收尾碰撞时，向服务器申请扣血。</summary>
@@ -302,7 +309,6 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
 
         controller.InputLocked = wasLocked;
         teamTeleportRunning = false;
-        Debug.Log($"[NetworkPlayer] 全队区域传送 owner={OwnerClientId} 到 {destination}", this);
     }
 
     private static Light2D FindGlobalLight()
@@ -506,7 +512,6 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         }
 
         TryBindCamera();
-        Debug.Log($"[NetworkPlayer] Mission 出生点 owner={OwnerClientId} slot={slot} point={point}", this);
     }
 
     /// <summary>任务流程只在结局读秒/传送/动画期间锁住本地 Owner 的操作，完成后必须解锁。</summary>
@@ -525,7 +530,6 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         if (follow != null)
         {
             follow.SetTarget(transform, true);
-            Debug.Log($"[NetworkPlayer] 相机改为跟随本地玩家 owner={OwnerClientId}", this);
         }
     }
 
@@ -539,7 +543,6 @@ public sealed partial class NetworkPlayer : NetworkBehaviour
         if (bar != null && health != null)
         {
             bar.Bind(health);
-            Debug.Log($"[NetworkPlayer] 血条绑定到本地玩家 owner={OwnerClientId}", this);
         }
     }
 }

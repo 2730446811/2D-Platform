@@ -53,8 +53,12 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     [SerializeField] private float spawnGroundOffset = 0.05f;
     [SerializeField] private bool useAreaSpawn = true;
 
+    [Header("怪物数值来源")]
+    [Tooltip("Mission 场景根对象 MonsterSettings。生成敌人时按波次预制体匹配并覆盖数值；留空会自动找场景里的 MonsterSettings。")]
+    [SerializeField] private MonsterSettings monsterSettings;
+
     [Header("战斗范围约束（服务器）")]
-    [Tooltip("新生成的怪被限制在这个矩形内，不会跑出镜头。留空同样自动用 ArenaCombatFlow 的战斗镜头范围框。")]
+    [Tooltip("有 ArenaCombatFlow 的有限波次会优先使用它的战斗镜头范围框（自动并入镜头外的出生通道，如 B 区洞穴）；没有 ArenaCombatFlow 的持续波次才使用这个范围框。")]
     [SerializeField] private BoundsBox containmentArea;
     [SerializeField] private bool constrainEnemiesToContainment = true;
 
@@ -78,9 +82,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     [SerializeField] private bool loopForever;
     [Min(0f)]
     [SerializeField] private float loopRefillDelay = 0.2f;
-    [Tooltip("大于 0 时只覆盖蝙蝠的追击速度，不改变索敌逻辑；索敌仍由全局锁敌决定。0 表示使用敌人预制体自身速度。")]
-    [Min(0f)]
-    [SerializeField] private float batChaseSpeedOverride;
     [Tooltip("本波次生成的所有敌人永久锁定最近的存活玩家，不受视野、距离、遮挡、脱战和放弃判定影响。关闭后回到普通索敌。")]
     [SerializeField] private bool forceGlobalAggro = true;
 
@@ -101,6 +102,16 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     private float nextLoopRefillTime;
     private bool invalidConfigurationLogged;
     private bool warnedSpawnAreaFallback;
+    private bool warnedMonsterSettingsMissing;
+    // 只在运行时由 MissionOneFlow 在最终逃跑阶段设置，不序列化到场景；
+    // 初始蝙蝠速度统一读 MonsterSettings 里对应条目的 chaseSpeed。
+    private float batChaseSpeedOverride;
+
+    private void Awake()
+    {
+        if (monsterSettings == null)
+            monsterSettings = FindAnyObjectByType<MonsterSettings>();
+    }
 
     /// <summary>服务器：一波开始、清完或全部清完时触发。</summary>
     public event Action<int> WaveStarted;
@@ -284,7 +295,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         nextSpawnTime = Time.time + (waveIndex == 0 ? Mathf.Max(0f, startDelay) : Mathf.Max(0.05f, spawnInterval));
 
         WaveStarted?.Invoke(waveIndex);
-        Debug.Log($"[Wave] wave {waveIndex + 1}/{WaveCount} started, queued={spawnQueue.Count}.", this);
     }
 
     private void UpdateSpawningServer()
@@ -317,6 +327,15 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
             }
             else
             {
+                // 先按 MonsterSettings 覆盖服务器数值，再 Spawn：NetworkEnemy 会在 OnNetworkSpawn 把最大生命同步给客户端。
+                if (monsterSettings != null)
+                    monsterSettings.TryApplyToServer(prefab, enemy);
+                else if (!warnedMonsterSettingsMissing)
+                {
+                    warnedMonsterSettingsMissing = true;
+                    Debug.LogWarning("[Wave] 没有找到场景根对象 MonsterSettings，本波次敌人会沿用预制体默认数值。", this);
+                }
+
                 networkObject.Spawn(true);
                 if (constrainEnemiesToContainment && TryGetContainmentRect(out Rect containment))
                     enemy.SetArenaClamp(containment);
@@ -391,7 +410,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
 
         phase.Value = (int)WavePhase.Spawning;
         nextSpawnTime = Time.time + Mathf.Max(0.05f, spawnInterval);
-        Debug.Log($"[Wave] loop refill wave {waveIndex + 1}, queued={spawnQueue.Count}, alive={trackedAlive.Count}.", this);
     }
 
     /// <summary>把指定波次的敌人生成项填进队列；不碰存活列表和阶段。</summary>
@@ -416,7 +434,7 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
     /// 不发送任何奖励、不触发 SequenceCleared；可安全地在已停止状态下重复调用。
     /// </summary>
     /// <summary>
-    /// 服务器：运行时调整本波次源的蝙蝠追击速度覆盖值（例如最终逃跑阶段把洞穴蝙蝠调到 6.1）。
+    /// 服务器：运行时调整本波次源的蝙蝠追击速度覆盖值（例如最终逃跑阶段把洞穴蝙蝠调到 6.6）。
     /// 后续新生成的蝙蝠立即使用新值，已经在场的蝙蝠同步更新；只改速度，不改索敌与回弹逻辑。
     /// </summary>
     public void SetBatChaseSpeedOverrideServer(float speed)
@@ -456,7 +474,6 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
                 Destroy(enemy.gameObject);
         }
 
-        Debug.Log($"[Wave] stopped and cleared, removed={toClear.Length}.", this);
     }
 
     private void HandleAnyEnemyDied(Enemy enemy)
@@ -474,13 +491,11 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         aliveEnemyCount.Value = 0;
         pendingSpawnCount.Value = 0;
         WaveCleared?.Invoke(finishedIndex);
-        Debug.Log($"[Wave] wave {finishedIndex + 1}/{WaveCount} cleared.", this);
 
         if (finishedIndex + 1 >= WaveCount)
         {
             phase.Value = (int)WavePhase.Cleared;
             SequenceCleared?.Invoke();
-            Debug.Log($"[Wave] all {WaveCount} waves cleared.", this);
             return;
         }
 
@@ -527,12 +542,9 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
 
     private bool TryGetContainmentRect(out Rect containment)
     {
-        BoundsBox source = containmentArea;
-        if (source == null)
-        {
-            ArenaCombatFlow flow = GetComponent<ArenaCombatFlow>();
-            if (flow != null) source = flow.combatCameraBounds;
-        }
+        ArenaCombatFlow flow = GetComponent<ArenaCombatFlow>();
+        bool useCombatCamera = flow != null && flow.combatCameraBounds != null;
+        BoundsBox source = useCombatCamera ? flow.combatCameraBounds : containmentArea;
         if (source == null)
         {
             containment = default;
@@ -540,6 +552,21 @@ public sealed class NetworkWaveDirector : NetworkBehaviour
         }
 
         containment = source.WorldRect;
+        if (useCombatCamera && spawnArea != null)
+        {
+            // B 区的刷怪区在左侧洞穴隧道里，中心在战斗镜头框外。
+            // 只有出生区中心确实在镜头框外时才把它并入范围，让怪能从隧道走进战场；
+            // 并入后仍然以战斗镜头框的另一侧边界为准，怪不会跑到 NPC 区或下一个波次区。
+            Rect spawnRect = spawnArea.WorldRect;
+            if (!containment.Contains(spawnRect.center))
+            {
+                containment = Rect.MinMaxRect(
+                    Mathf.Min(containment.xMin, spawnRect.xMin),
+                    Mathf.Min(containment.yMin, spawnRect.yMin),
+                    Mathf.Max(containment.xMax, spawnRect.xMax),
+                    Mathf.Max(containment.yMax, spawnRect.yMax));
+            }
+        }
         return containment.width > 0.5f && containment.height > 0.5f;
     }
 

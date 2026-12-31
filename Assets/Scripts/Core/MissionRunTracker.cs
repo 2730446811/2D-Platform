@@ -9,13 +9,15 @@ public readonly struct MissionResult
     public float DurationSeconds { get; }
     public int Kills { get; }
     public int Coins { get; }
+    public int RewardCoins { get; }
 
-    public MissionResult(bool success, float durationSeconds, int kills, int coins)
+    public MissionResult(bool success, float durationSeconds, int kills, int coins, int rewardCoins)
     {
         Success = success;
         DurationSeconds = Mathf.Max(0f, durationSeconds);
         Kills = Mathf.Max(0, kills);
         Coins = Mathf.Max(0, coins);
+        RewardCoins = Mathf.Max(0, rewardCoins);
     }
 }
 
@@ -35,6 +37,7 @@ public static class MissionRunTracker
     private static float startedAt;
     private static int kills;
     private static int lastCoins;
+    private static int runRewardCoins;
     private static CoinUI coinSource;
     private static MissionResult? pendingResult;
 
@@ -52,6 +55,7 @@ public static class MissionRunTracker
         startedAt = 0f;
         kills = 0;
         lastCoins = 0;
+        runRewardCoins = 0;
         pendingResult = null;
     }
 
@@ -64,6 +68,7 @@ public static class MissionRunTracker
         kills = 0;
         coinSource = CoinUI.Instance;
         lastCoins = coinSource != null ? coinSource.Coins : 0;
+        runRewardCoins = ResolveCurrentQuestReward();
         pendingResult = null;
 
         if (coinSource != null)
@@ -72,7 +77,6 @@ public static class MissionRunTracker
         SceneManager.sceneLoaded += HandleSceneLoaded;
         listening = true;
 
-        Debug.Log("[MissionRunTracker] 任务统计开始。");
     }
 
     /// <summary>
@@ -93,8 +97,6 @@ public static class MissionRunTracker
         if (coinSource != null)
             coinSource.SetCoins(lastCoins);
 
-        Debug.Log("[MissionRunTracker] 已恢复检查点统计：用时 " + elapsedSeconds.ToString("0.0")
-            + " 秒，击杀 " + kills + "，金币 " + lastCoins + "。");
     }
 
     public static void CompleteSuccess()
@@ -113,15 +115,33 @@ public static class MissionRunTracker
             return;
 
         float duration = Mathf.Max(0f, Time.unscaledTime - startedAt);
-        pendingResult = new MissionResult(success, duration, kills, lastCoins);
+        int rewardCoins = success ? Mathf.Max(0, runRewardCoins) : 0;
+        pendingResult = new MissionResult(success, duration, kills, lastCoins, rewardCoins);
         running = false;
         Unsubscribe();
 
-        Debug.Log("[MissionRunTracker] 任务结束：" + (success ? "成功" : "失败")
-            + "，用时 " + duration.ToString("0.0") + " 秒，击杀 " + kills + "，金币 " + lastCoins + "。");
+        // 任务奖励按本地档案各发一次：房主在加载前结算，客机在进入 LobbyRoom 时由 sceneLoaded 兜底结算。
+        // 失败、中途返回主菜单不会走到这里，已拾取的金币仍由 CoinUI.Changed 实时入档。
+        if (rewardCoins > 0)
+        {
+            PlayerProfile.AddGold(rewardCoins);
+        }
+
 
         MissionSaveSystem.OnMissionEnded(success);
         Completed?.Invoke(pendingResult.Value);
+    }
+
+    private static int ResolveCurrentQuestReward()
+    {
+        QuestId questId = QuestCatalog.DefaultQuest;
+        QuestSession session = QuestSession.Instance;
+        if (session != null && session.State.HasQuest)
+            questId = session.State.QuestId;
+
+        QuestDefinition definition = QuestCatalog.Get(questId);
+        if (definition == null) definition = QuestCatalog.Get(QuestCatalog.DefaultQuest);
+        return definition != null ? definition.RewardGold : 0;
     }
 
     public static bool TryConsume(out MissionResult result)
@@ -148,9 +168,9 @@ public static class MissionRunTracker
         startedAt = 0f;
         kills = 0;
         lastCoins = 0;
+        runRewardCoins = 0;
         pendingResult = null;
         Unsubscribe();
-        Debug.Log("[MissionRunTracker] 返回主菜单，已丢弃尚未结算的任务数据。");
     }
 
     private static void HandleEnemyDied(Enemy enemy)

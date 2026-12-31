@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -149,6 +150,32 @@ public class EnemyBat : Enemy
     [Tooltip("巡逻时前方墙面检测的额外距离（在半径基础上再加）")]
     public float wallCheckDistance = 0.12f;
 
+    // ───────────────────────────── 追击绕障寻路 ─────────────────────────────
+    [Header("蝙蝠 · 追击绕障寻路 Pathfinding")]
+    [Tooltip("追击时直线被墙/地形挡住，就自动用网格 A* 绕路。只把障碍层（地面/墙）当阻挡，平台层不算，和怪物可穿平台的规则一致")]
+    public bool enablePathAvoidance = true;
+
+    [Tooltip("寻路网格边长（世界单位）。0.6~0.9 适合平台跳跃关卡的通道宽度")]
+    [Min(0.2f)] public float pathCellSize = 0.75f;
+
+    [Tooltip("寻路时离墙/地面预留的净空半径。默认 0.55 约等于蝙蝠半宽；调太小可能算得出路但身体挤不过去")]
+    [Min(0.05f)] public float pathAgentRadius = 0.55f;
+
+    [Tooltip("多久重新算一次追击路径（秒）")]
+    [Min(0.05f)] public float pathRepathInterval = 0.35f;
+
+    [Tooltip("起点或目标落在障碍格里时，最多向外找几圈可走的格子")]
+    [Min(1)] public int pathSnapRadius = 3;
+
+    [Tooltip("A* 在起点/目标包围盒外再多搜几格，给绕远路留余量")]
+    [Min(2)] public int pathSearchPadding = 8;
+
+    [Tooltip("沿着路径飞时，离路点多近就切到下一个路点（世界单位）")]
+    [Min(0.05f)] public float pathWaypointTolerance = 0.28f;
+
+    [Tooltip("选中蝙蝠时在 Scene 画出当前追击路径，排查绕路用")]
+    public bool drawPathGizmo = false;
+
     // ═════════════════════════════ 运行时状态 ═════════════════════════════
     private Vector2 spawnPos;
     private float nextTurnTime;
@@ -175,10 +202,33 @@ public class EnemyBat : Enemy
     private float nextGlobalAggroTargetTime;
     private float nextWingSoundTime;
 
+    // 追击绕障：网格 A* 路径 + 按格缓存障碍查询结果（地形不会动，缓存整个生命周期有效）
+    private readonly List<Vector2> chasePath = new List<Vector2>();
+    private readonly List<Vector2Int> pathCells = new List<Vector2Int>();
+    private readonly Dictionary<long, bool> pathBlockedCache = new Dictionary<long, bool>();
+    private readonly List<int> pathHeapNodes = new List<int>();
+    private readonly List<int> pathHeapCosts = new List<int>();
+    private int[] pathGScore = new int[0];
+    private int[] pathParent = new int[0];
+    private bool[] pathClosed = new bool[0];
+    private int pathIndex;
+    private float nextPathTime;
+    private Vector2 lastPathGoal;
+    private bool followingPath;
+
     // 转身冷却：贴着墙时不加冷却会每帧来回翻向，原地抽搐
     private const float TurnCooldown = 0.12f;
 
     // ═════════════════════════════ 基类钩子 ═════════════════════════════
+    /// <summary>服务器：MonsterSettings 在生成后写入巡逻速度、追击速度与视野半径。</summary>
+    public void ApplyServerTuning(float newPatrolSpeed, float newChaseSpeed, float newSightRadius)
+    {
+        float patrol = Mathf.Max(0.05f, newPatrolSpeed);
+        moveSpeed = randomizeOnStart ? Jitter(patrol, speedJitter, 0.2f) : patrol;
+        chaseSpeed = Mathf.Max(0.05f, newChaseSpeed);
+        sightRadius = Mathf.Max(0.1f, newSightRadius);
+    }
+
     protected override void OnAwake()
     {
         rb.gravityScale = 0f;                 // 飞行怪不受重力
@@ -201,6 +251,8 @@ public class EnemyBat : Enemy
         nextTargetTime = 0f;
         nextWingSoundTime = Time.time + Random.Range(0f, 0.35f);
         chaseProgressTime = Time.time;
+        nextPathTime = 0f;
+        ClearChasePath();
         if (target != null) targetHealth = target.GetComponent<PlayerHealth>();
 
         IgnoreSlimeBatPhysicalCollision();
@@ -218,15 +270,15 @@ public class EnemyBat : Enemy
 
         UpdateSight();
 
-        float vy = VerticalVelocity();
-
         if (chasing && target != null)
         {
             PlayWingAudio(0.46f);
-            MoveChase(vy);
+            MoveChase();
         }
         else
         {
+            ClearChasePath();
+            float vy = VerticalVelocity();
             PlayWingAudio(0.65f);
             MovePatrol(vy);
         }
@@ -237,7 +289,6 @@ public class EnemyBat : Enemy
         if (Time.time < nextWingSoundTime) return;
         nextWingSoundTime = Time.time + interval + Random.Range(-0.04f, 0.04f);
         float pitch = Random.Range(0.94f, 1.08f);
-        NetworkEnemy networkEnemy = GetComponent<NetworkEnemy>();
         if (networkEnemy != null)
             networkEnemy.PlaySfxEverywhere(SfxId.EnemyBatFlap, 0.24f, pitch);
         else
@@ -448,6 +499,8 @@ public class EnemyBat : Enemy
         target = playerHealth != null ? playerHealth.transform : null;
         chaseProgressTime = Time.time;
         lastChaseDistance = float.MaxValue;
+        nextPathTime = 0f;
+        ClearChasePath();
     }
 
     /// <summary>
@@ -631,8 +684,10 @@ public class EnemyBat : Enemy
     }
 
     // ═════════════════════════════ 追击 ═════════════════════════════
-    private void MoveChase(float vy)
+    private void MoveChase()
     {
+        ProbeGround();
+
         Vector2 targetPoint = (Vector2)target.position;
         if (targetHealth != null) targetPoint = EnemyTargeting.CenterOf(targetHealth);
 
@@ -641,9 +696,47 @@ public class EnemyBat : Enemy
         float pursuitSpeed = chaseSpeedOverride > 0f ? chaseSpeedOverride : chaseSpeed;
         bool neverGivesUp = globalAggroLock;
 
+        // 直线无遮挡：直接追；被墙/地形挡住：走网格 A* 路径绕过去。
+        Vector2 steerPoint = targetPoint;
+        followingPath = false;
+        if (enablePathAvoidance && !HasClearLine(Center, targetPoint))
+        {
+            RefreshChasePath(targetPoint);
+            if (chasePath.Count > 0)
+            {
+                float tolerance = Mathf.Max(0.05f, pathWaypointTolerance);
+                while (pathIndex < chasePath.Count &&
+                       (Center - chasePath[pathIndex]).sqrMagnitude <= tolerance * tolerance)
+                {
+                    pathIndex++;
+                }
+                // 下一个路点已经能直线看到就提前切过去，路线更顺滑
+                while (pathIndex < chasePath.Count - 1 &&
+                       HasClearSweep(Center, chasePath[pathIndex + 1]))
+                {
+                    pathIndex++;
+                }
+                if (pathIndex < chasePath.Count)
+                {
+                    steerPoint = chasePath[pathIndex];
+                    followingPath = true;
+                }
+            }
+        }
+        else if (chasePath.Count > 0)
+        {
+            ClearChasePath();
+        }
+
         // 追了这么久还没靠近，通常是被墙/平台隔开。先放弃一小会儿，
         // 不要贴着障碍物永远原地抖动。
-        if (!neverGivesUp && (dist < lastChaseDistance - 0.25f || dist <= stopDistance + 0.15f))
+        // 正在沿 A* 路径绕路时视为有进展：绕远路本来就可能几秒不缩短直线距离。
+        if (!neverGivesUp && followingPath)
+        {
+            chaseProgressTime = Time.time;
+            lastChaseDistance = dist;
+        }
+        else if (!neverGivesUp && (dist < lastChaseDistance - 0.25f || dist <= stopDistance + 0.15f))
         {
             lastChaseDistance = Mathf.Min(lastChaseDistance, dist);
             chaseProgressTime = Time.time;
@@ -655,23 +748,339 @@ public class EnemyBat : Enemy
             chaseCooldownUntil = Time.time + chaseRetryDelay;
             chaseProgressTime = Time.time;
             lastChaseDistance = float.MaxValue;
+            ClearChasePath();
             return;
         }
 
-        // 朝向跟随玩家，留 0.15 的死区，避免正在头顶时来回翻面
-        if (Mathf.Abs(to.x) > 0.15f) dir = to.x > 0f ? 1 : -1;
+        // 朝向跟着实际要飞的方向走（绕路时可能是先往回/往上），留 0.15 死区避免头顶反复翻面
+        float faceX = followingPath ? steerPoint.x - Center.x : to.x;
+        if (Mathf.Abs(faceX) > 0.15f) dir = faceX > 0f ? 1 : -1;
 
-        // 接近 stopDistance 时平滑减速，不会冲过头再往回弹
-        float t = Mathf.Clamp01((dist - stopDistance) / 0.5f);
-        Vector2 v = t > 0f ? to.normalized * (pursuitSpeed * t) : Vector2.zero;
+        // 接近 stopDistance 时平滑减速；绕路途中保持全速，避免隔着墙提前停住
+        float t = followingPath ? 1f : Mathf.Clamp01((dist - stopDistance) / 0.5f);
+        Vector2 steer = steerPoint - Center;
+        Vector2 v = Vector2.zero;
+        if (t > 0f && steer.sqrMagnitude > 0.0001f)
+            v = steer.normalized * (pursuitSpeed * t);
 
         v = AvoidObstacle(v, pursuitSpeed);
+
+        // 垂直高度：直线追时对准玩家；绕路时对准路点，才能翻过/绕过挡在中间的台阶与墙体
+        float desiredY = targetPoint.y + chaseHeightOffset;
+        float verticalLimit = heightSpeed;
+        if (followingPath)
+        {
+            desiredY = steerPoint.y;
+            verticalLimit = Mathf.Max(heightSpeed, pursuitSpeed * 0.9f);
+        }
+        if (hasGround) desiredY = Mathf.Max(desiredY, groundY + HalfHeight + minChaseHeight);
+        float vy = Mathf.Clamp((desiredY - Center.y) * heightGain, -verticalLimit, verticalLimit);
 
         Vector2 separation = SeparationFromAllies();
         float vx = Mathf.Clamp(v.x + separation.x, -pursuitSpeed, pursuitSpeed);
         float vyWithSeparation = Mathf.Clamp(
-            vy + Mathf.Clamp(separation.y, -1.2f, 1.2f) * 0.4f, -heightSpeed, heightSpeed);
+            vy + Mathf.Clamp(separation.y, -1.2f, 1.2f) * 0.4f, -verticalLimit, verticalLimit);
         rb.linearVelocity = new Vector2(vx, vyWithSeparation);
+    }
+
+    // ───────────────────────────── 网格 A* 绕障 ─────────────────────────────
+    private float PathClearanceRadius =>
+        Mathf.Max(0.05f, Mathf.Max(pathAgentRadius, HalfWidth * 0.9f));
+
+    private void ClearChasePath()
+    {
+        followingPath = false;
+        pathIndex = 0;
+        chasePath.Clear();
+    }
+
+    private bool HasClearLine(Vector2 from, Vector2 to)
+    {
+        if ((to - from).sqrMagnitude <= 0.0001f) return true;
+        RaycastHit2D hit = Physics2D.Linecast(from, to, obstacleLayer);
+        return hit.collider == null || hit.collider.transform.IsChildOf(transform);
+    }
+
+    private bool HasClearSweep(Vector2 from, Vector2 to)
+    {
+        Vector2 delta = to - from;
+        float distance = delta.magnitude;
+        if (distance <= 0.0001f) return true;
+        float radius = Mathf.Max(0.05f, HalfWidth * 0.82f);
+        RaycastHit2D hit = Physics2D.CircleCast(from, radius, delta / distance, distance, obstacleLayer);
+        return hit.collider == null || hit.collider.transform.IsChildOf(transform);
+    }
+
+    private void RefreshChasePath(Vector2 targetPoint)
+    {
+        float cellSize = Mathf.Max(0.2f, pathCellSize);
+        float repath = Mathf.Max(0.05f, pathRepathInterval);
+        float moveThresholdSqr = cellSize * cellSize * 0.5625f; // 目标移动超过 0.75 格立刻重算
+        bool targetMoved = (targetPoint - lastPathGoal).sqrMagnitude > moveThresholdSqr;
+        if (chasePath.Count > 0 && !targetMoved && Time.time < nextPathTime) return;
+
+        lastPathGoal = targetPoint;
+        nextPathTime = Time.time + repath;
+        pathIndex = 0;
+        if (!TryBuildPath(Center, targetPoint))
+            chasePath.Clear();
+    }
+
+    private bool TryBuildPath(Vector2 from, Vector2 to)
+    {
+        float cellSize = Mathf.Max(0.2f, pathCellSize);
+        int startX = Mathf.FloorToInt(from.x / cellSize);
+        int startY = Mathf.FloorToInt(from.y / cellSize);
+        int goalX = Mathf.FloorToInt(to.x / cellSize);
+        int goalY = Mathf.FloorToInt(to.y / cellSize);
+
+        int snapRadius = Mathf.Max(1, pathSnapRadius);
+        if (!FindNearestFreeCell(startX, startY, snapRadius, out startX, out startY)) return false;
+        if (!FindNearestFreeCell(goalX, goalY, snapRadius, out goalX, out goalY)) return false;
+        if (startX == goalX && startY == goalY) return false;
+
+        int padding = Mathf.Max(2, pathSearchPadding);
+        int minX = Mathf.Min(startX, goalX) - padding;
+        int maxX = Mathf.Max(startX, goalX) + padding;
+        int minY = Mathf.Min(startY, goalY) - padding;
+        int maxY = Mathf.Max(startY, goalY) + padding;
+        int width = maxX - minX + 1;
+        int height = maxY - minY + 1;
+        if ((long)width * height > 6000L) return false;   // 安全上限：避免极端远距离一次搜穿全图
+
+        int count = width * height;
+        EnsurePathBuffers(count);
+        for (int i = 0; i < count; i++)
+        {
+            pathGScore[i] = int.MaxValue;
+            pathParent[i] = -1;
+            pathClosed[i] = false;
+        }
+
+        int startIndex = (startY - minY) * width + (startX - minX);
+        int goalIndex = (goalY - minY) * width + (goalX - minX);
+        pathHeapNodes.Clear();
+        pathHeapCosts.Clear();
+        pathGScore[startIndex] = 0;
+        HeapPush(startIndex, PathHeuristic(startX, startY, goalX, goalY));
+
+        bool found = false;
+        while (pathHeapNodes.Count > 0)
+        {
+            int current = HeapPop(out _);
+            if (pathClosed[current]) continue;
+            pathClosed[current] = true;
+            if (current == goalIndex)
+            {
+                found = true;
+                break;
+            }
+
+            int cx = minX + current % width;
+            int cy = minY + current / width;
+            int currentG = pathGScore[current];
+
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = cx + dx;
+                    int ny = cy + dy;
+                    if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
+                    if (IsPathCellBlocked(nx, ny)) continue;
+                    // 不允许从两个障碍格之间的斜角穿过去，避免算出的路擦着墙角卡住
+                    if (dx != 0 && dy != 0 &&
+                        (IsPathCellBlocked(cx + dx, cy) || IsPathCellBlocked(cx, cy + dy)))
+                        continue;
+
+                    int neighbor = (ny - minY) * width + (nx - minX);
+                    if (pathClosed[neighbor]) continue;
+                    int step = dx == 0 || dy == 0 ? 10 : 14;
+                    int tentative = currentG + step;
+                    if (tentative >= pathGScore[neighbor]) continue;
+
+                    pathGScore[neighbor] = tentative;
+                    pathParent[neighbor] = current;
+                    HeapPush(neighbor, tentative + PathHeuristic(nx, ny, goalX, goalY));
+                }
+            }
+        }
+        if (!found) return false;
+
+        pathCells.Clear();
+        int trace = goalIndex;
+        while (trace >= 0)
+        {
+            int tx = minX + trace % width;
+            int ty = minY + trace / width;
+            pathCells.Add(new Vector2Int(tx, ty));
+            if (trace == startIndex) break;
+            trace = pathParent[trace];
+        }
+        pathCells.Reverse();
+        if (pathCells.Count <= 1) return false;
+
+        // 拉直：能直接飞过去的中间路点就跳过，路线不再是 0.75 格一拐的锯齿。
+        chasePath.Clear();
+        Vector2 anchor = from;
+        int cursor = 0;
+        while (cursor < pathCells.Count - 1)
+        {
+            int furthest = cursor + 1;
+            for (int j = pathCells.Count - 1; j > cursor + 1; j--)
+            {
+                Vector2 candidate = PathCellCenter(pathCells[j].x, pathCells[j].y, cellSize);
+                if (HasClearSweep(anchor, candidate))
+                {
+                    furthest = j;
+                    break;
+                }
+            }
+            Vector2 waypoint = PathCellCenter(pathCells[furthest].x, pathCells[furthest].y, cellSize);
+            chasePath.Add(waypoint);
+            anchor = waypoint;
+            cursor = furthest;
+        }
+        return chasePath.Count > 0;
+    }
+
+    private bool FindNearestFreeCell(int cx, int cy, int maxRadius, out int freeX, out int freeY)
+    {
+        if (!IsPathCellBlocked(cx, cy))
+        {
+            freeX = cx;
+            freeY = cy;
+            return true;
+        }
+
+        for (int r = 1; r <= maxRadius; r++)
+        {
+            int bestDx = 0;
+            int bestDy = 0;
+            int bestDistance = int.MaxValue;
+            bool found = false;
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    if (IsPathCellBlocked(cx + dx, cy + dy)) continue;
+                    int d = dx * dx + dy * dy;
+                    if (d >= bestDistance) continue;
+                    bestDistance = d;
+                    bestDx = dx;
+                    bestDy = dy;
+                    found = true;
+                }
+            }
+            if (found)
+            {
+                freeX = cx + bestDx;
+                freeY = cy + bestDy;
+                return true;
+            }
+        }
+
+        freeX = cx;
+        freeY = cy;
+        return false;
+    }
+
+    private bool IsPathCellBlocked(int cx, int cy)
+    {
+        float cellSize = Mathf.Max(0.2f, pathCellSize);
+        Vector2 center = PathCellCenter(cx, cy, cellSize);
+
+        // 服务器波次边界是逻辑夹取（没有物理墙），寻路必须把它当成边界，
+        // 否则会规划出越界绕路的路线，实际飞的时候被 SetArenaClamp 顶在边界上。
+        if (TryGetArenaClampRect(out Rect arena))
+        {
+            float margin = PathClearanceRadius;
+            if (center.x < arena.xMin + margin || center.x > arena.xMax - margin ||
+                center.y < arena.yMin + margin || center.y > arena.yMax - margin)
+                return true;
+        }
+
+        long key = ((long)cx << 32) ^ (uint)cy;
+        if (pathBlockedCache.TryGetValue(key, out bool blocked)) return blocked;
+
+        blocked = Physics2D.OverlapCircle(center, PathClearanceRadius, obstacleLayer) != null;
+        pathBlockedCache[key] = blocked;
+        return blocked;
+    }
+
+    private static Vector2 PathCellCenter(int cx, int cy, float cellSize)
+    {
+        return new Vector2((cx + 0.5f) * cellSize, (cy + 0.5f) * cellSize);
+    }
+
+    private static int PathHeuristic(int x, int y, int goalX, int goalY)
+    {
+        int dx = Mathf.Abs(x - goalX);
+        int dy = Mathf.Abs(y - goalY);
+        int diagonal = Mathf.Min(dx, dy);
+        return (Mathf.Max(dx, dy) - diagonal) * 10 + diagonal * 14;
+    }
+
+    private void EnsurePathBuffers(int count)
+    {
+        if (pathGScore.Length >= count) return;
+        int size = Mathf.NextPowerOfTwo(count);
+        pathGScore = new int[size];
+        pathParent = new int[size];
+        pathClosed = new bool[size];
+    }
+
+    private void HeapPush(int node, int cost)
+    {
+        pathHeapNodes.Add(node);
+        pathHeapCosts.Add(cost);
+        int i = pathHeapNodes.Count - 1;
+        while (i > 0)
+        {
+            int parent = (i - 1) >> 1;
+            if (pathHeapCosts[parent] <= pathHeapCosts[i]) break;
+            int tmpNode = pathHeapNodes[parent];
+            pathHeapNodes[parent] = pathHeapNodes[i];
+            pathHeapNodes[i] = tmpNode;
+            int tmpCost = pathHeapCosts[parent];
+            pathHeapCosts[parent] = pathHeapCosts[i];
+            pathHeapCosts[i] = tmpCost;
+            i = parent;
+        }
+    }
+
+    private int HeapPop(out int cost)
+    {
+        int topNode = pathHeapNodes[0];
+        cost = pathHeapCosts[0];
+        int last = pathHeapNodes.Count - 1;
+        pathHeapNodes[0] = pathHeapNodes[last];
+        pathHeapCosts[0] = pathHeapCosts[last];
+        pathHeapNodes.RemoveAt(last);
+        pathHeapCosts.RemoveAt(last);
+
+        int i = 0;
+        while (true)
+        {
+            int left = i * 2 + 1;
+            if (left >= pathHeapNodes.Count) break;
+            int right = left + 1;
+            int smallest = left;
+            if (right < pathHeapNodes.Count && pathHeapCosts[right] < pathHeapCosts[left])
+                smallest = right;
+            if (pathHeapCosts[i] <= pathHeapCosts[smallest]) break;
+
+            int tmpNode = pathHeapNodes[i];
+            pathHeapNodes[i] = pathHeapNodes[smallest];
+            pathHeapNodes[smallest] = tmpNode;
+            int tmpCost = pathHeapCosts[i];
+            pathHeapCosts[i] = pathHeapCosts[smallest];
+            pathHeapCosts[smallest] = tmpCost;
+            i = smallest;
+        }
+        return topNode;
     }
 
     /// <summary>
@@ -764,5 +1173,19 @@ public class EnemyBat : Enemy
         Gizmos.color = new Color(1f, 0.6f, 0.2f, 0.9f);
         Vector3 start = new Vector3(c.x, c.y, 0f);
         Gizmos.DrawLine(start, start + new Vector3(d * (HalfWidth + clearance + wallCheckDistance), 0f, 0f));
+
+        // 当前追击绕障路径（只画还没飞过的路点）
+        if (drawPathGizmo && Application.isPlaying && chasing && chasePath.Count > 0)
+        {
+            Gizmos.color = new Color(0.35f, 0.85f, 1f, 0.95f);
+            Vector3 pathHead = start;
+            for (int i = Mathf.Max(0, pathIndex); i < chasePath.Count; i++)
+            {
+                Vector3 point = new Vector3(chasePath[i].x, chasePath[i].y, 0f);
+                Gizmos.DrawLine(pathHead, point);
+                pathHead = point;
+            }
+            Gizmos.DrawWireSphere(pathHead, 0.12f);
+        }
     }
 }

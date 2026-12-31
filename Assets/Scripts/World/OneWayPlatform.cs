@@ -1,169 +1,190 @@
+using Unity.Netcode;
 using UnityEngine;
 
-/// 单向平台：从下往上能穿过去，站上去能踩住，按「下键 + 空格」能往下掉，侧面也能直接穿过。
+/// <summary>
+/// 单向平台：玩家可以从下方跳上来、站在上面，也可以按左右方向穿过平台侧面。
 ///
-/// 为什么不能只靠 PlatformEffector2D：
-///   effector 的判定是 dot(接触法线, 上) >= cos(surfaceArc / 2)。surfaceArc = 180° 时阈值是 0，
-///   而水平侧面的法线点积正好是 0 —— 也满足 >= 0，于是「头顶和平台齐平、人贴着板边」会被挡住，
-///   横向走不过去、冲刺直接撞停。这是角度边界问题，调参数调不干净。
-///
-/// 所以玩家这一侧不走 effector 判定，改成逐帧看「脚底在平台面之上吗」：
-///   脚底在面之上 → 允许碰撞（踩得住、从上面落得上去）
-///   脚底在面之下 → IgnoreCollision（侧面、下方全部放行）
-/// 四条规则因此都是确定的：从下跳穿、侧面穿、从上面站住、下 + 空格掉下去。
-/// 其他物体（敌人等）照旧交给 effector。
-///
-/// 还有个坑要一起处理：IgnoreCollision 只影响碰撞解算，不影响 BoxCast ——
-/// 玩家那边的落地检测要主动跳过被忽略的平台，否则人会「粘」在平台上掉不下去。
-///
-/// 挂法：选中平台物体 → Add Component → One Way Platform。
-/// 碰撞体必须勾 Used By Effector，否则 effector 对它完全不起作用 —— 脚本只报错，不代勾。
-[RequireComponent(typeof(Collider2D))]
-[RequireComponent(typeof(PlatformEffector2D))]
+/// 注意：本项目正式游戏流程使用 NetworkPlayer（服务器 Host 生成本地玩家），
+/// 场景里旧的离线 Player 可能只是被隐藏/禁用。因此这里每一局都要绑定「当前真正操控的本地玩家」，
+/// 不能只在 Awake 时随便找第一个 PlayerController，否则会绑定到旧玩家碰撞体上，出现平台左右挡人。
+/// </summary>
+[RequireComponent(typeof(BoxCollider2D))]
 public class OneWayPlatform : MonoBehaviour
 {
-    [Tooltip("侧面是否允许穿过（推荐开）。关掉就是「四面都挡」的老表现：头顶齐平时会被板边卡住")]
+    [Header("单向平台设置")]
+    [Tooltip("玩家脚底最低要比平台顶面高多少，才算『站在平台上』（世界单位）")]
+    public float standTolerance = 0.04f;
+
+    [Tooltip("从平台往下穿过时，关掉碰撞多久（秒）。太短可能被弹回来，0.25~0.4 比较稳")]
+    public float dropTime = 0.35f;
+
+    [Tooltip("单向平台的顶面角度。180 表示只挡从上方落下来的人，左右和下方都能过")]
+    [Range(1f, 180f)] public float surfaceArc = 180f;
+
+    [Tooltip("允许玩家从左右穿过平台侧面。只挡从上方落下，不挡左右走进平台")]
     public bool passThroughSides = true;
 
-    [Tooltip("脚底高出平台面多少才算「站在上面」。太小会被站立时的一点点穿透误判成在下面")]
-    [Min(0f)] public float standTolerance = 0.04f;
-
-    [Tooltip("「下 + 空格」放行的兜底时长。正常情况人一落到平台面下面就不再需要它了")]
-    [Min(0.05f)] public float dropTime = 0.35f;
-
-    [Tooltip("平台面挡多少度，只作用于玩家以外的物体（玩家走上面的位置判定）。180 = 只挡上方")]
-    [Range(90f, 180f)] public float surfaceArc = 180f;
-
-    private Collider2D col;
-    private Collider2D playerCol;    // 玩家主碰撞体，所有放行判断都针对它
+    private BoxCollider2D col;
     private PlayerController player;
-
-    private bool ignoring;           // 当前是否处于放行状态，避免每帧重复调 IgnoreCollision
-    private bool forceIgnore;        // 「下 + 空格」/ 向下冲刺要求的放行
-    private float forceEnd;
-    private float nextFind;          // 玩家是后生成的（预制体 / 换场景）时，隔一会儿再找
-
-    private void Reset()
-    {
-        // 编辑器里刚挂上时不报错（你还没来得及勾 Used By Effector），只把 effector 参数对齐，
-        // 这样你在 Inspector 里一眼就能看到「Use One Way 已勾、Side Friction 已关」。
-        Configure(false);
-    }
+    private Collider2D playerCol;
+    private float ignoreUntil;
+    private bool forceIgnore;
+    private bool ignoring;
+    private float nextResolveTime;
 
     private void Awake()
     {
-        col = GetComponent<Collider2D>();
-        Configure(true);
-        ResolvePlayer();
-
-        // 把所在层报给玩家，免得手动去勾「算不算地面」
-        if (player != null) player.AddPlatformLayer(gameObject.layer);
-    }
-
-    /// <summary>
-    /// reportProblems = false 只同步 effector 参数（编辑器 Reset 用）；
-    /// true 时额外检查配置，缺东西就报红。
-    /// </summary>
-    private void Configure(bool reportProblems)
-    {
-        var eff = GetComponent<PlatformEffector2D>();
-        if (eff == null)
-        {
-            if (!reportProblems) return;
-            Debug.LogError($"[OneWayPlatform] 「{name}」缺 PlatformEffector2D，平台不会单向。", this);
-            enabled = false;
-            return;
-        }
-
-        // 这三项是这个组件的语义本身，不是「可选项」：
-        //   useOneWay      = false → 就是个四边都挡的实心板
-        //   useSideFriction= true  → 贴着板边的玩家会被侧摩擦粘住，跳不走
-        //   surfaceArc     = 由字段驱动，Inspector 改了这里要同步
-        eff.useOneWay = true;
-        eff.useSideFriction = false;
-        eff.surfaceArc = surfaceArc;
-
-        var c = GetComponent<Collider2D>();
-        if (c == null)
-        {
-            if (!reportProblems) return;
-            Debug.LogError($"[OneWayPlatform] 「{name}」缺 Collider2D，平台没有面。", this);
-            enabled = false;
-            return;
-        }
-
-        // Used By Effector 是碰撞体自己的开关：不勾，effector 对这块碰撞体完全不起作用。
-        // 这属于预制体配置，脚本不代勾 —— 代勾了你就永远不知道它其实一直没生效。
-        if (reportProblems && !c.usedByEffector)
-            Debug.LogError($"[OneWayPlatform] 「{name}」的 {c.GetType().Name} 没有勾 Used By Effector，" +
-                           "PlatformEffector2D 不会作用于它，敌人会被平台侧面卡住。请在 Inspector 里勾上。", this);
-    }
-
-    private void OnDisable()
-    {
-        // 协程会跟着对象失活一起停掉，但 IgnoreCollision 不会自己还原。
-        // 不管的话：重新启用后玩家会永远穿过这块平台，看起来像平台坏了。
-        if (ignoring && col != null && playerCol != null)
-            Physics2D.IgnoreCollision(col, playerCol, false);
-
-        ignoring = false;
-        forceIgnore = false;
+        col = GetComponent<BoxCollider2D>();
+        ResolveLocalPlayer();
     }
 
     private void FixedUpdate()
     {
         if (col == null) return;
 
-        if (playerCol == null)
+        // 网络玩家是在进入 Mission 后才生成的，刚进场景时 LocalClient.PlayerObject 可能还是空。
+        // 没绑定到有效本地玩家时，每 0.25 秒重试一次。
+        if (!HasValidPlayer())
         {
-            if (Time.time < nextFind) return;
-            nextFind = Time.time + 0.5f;
-            ResolvePlayer();
-            if (playerCol == null) return;
+            if (player != null || playerCol != null) BindPlayer(null);
+            if (Time.time < nextResolveTime) return;
+            nextResolveTime = Time.time + 0.25f;
+            ResolveLocalPlayer();
+            if (!HasValidPlayer()) return;
         }
 
-        // 放行任务结束的条件：人已经整个落到平台下面，或兜底超时。
-        // 只在「整个落到下面」时收手，是为了上冲 / 下冲都成立 ——
-        // 按时间收手的话，人还在平台里就恢复碰撞，会被弹出来。
-        if (forceIgnore && (Time.time >= forceEnd || playerCol.bounds.max.y < col.bounds.min.y))
-            forceIgnore = false;
+        if (forceIgnore)
+        {
+            if (Time.time >= ignoreUntil)
+            {
+                forceIgnore = false;
+                RestorePlayerLayer();
+            }
+        }
 
         ApplyIgnore(forceIgnore || (passThroughSides && !OnTop()));
     }
 
-    /// <summary>脚底是否在平台面之上。只有这一种情况才允许碰撞。</summary>
+    private void OnDisable()
+    {
+        if (col != null && playerCol != null && ignoring)
+            Physics2D.IgnoreCollision(col, playerCol, false);
+        ignoring = false;
+        forceIgnore = false;
+        player = null;
+        playerCol = null;
+    }
+
+    private void ResolveLocalPlayer()
+    {
+        PlayerController resolved = FindLocalPlayer();
+        BindPlayer(resolved);
+        if (player != null) player.AddPlatformLayer(gameObject.layer);
+    }
+
+    private void BindPlayer(PlayerController resolved)
+    {
+        Collider2D newCol = resolved != null ? resolved.Body : null;
+
+        if (playerCol != newCol)
+        {
+            if (col != null && playerCol != null && ignoring)
+                Physics2D.IgnoreCollision(col, playerCol, false);
+            playerCol = newCol;
+            ignoring = false;
+            forceIgnore = false;
+        }
+
+        player = resolved;
+    }
+
+    private bool HasValidPlayer()
+    {
+        if (player == null || playerCol == null) return false;
+        if (!player.isActiveAndEnabled || !player.enabled) return false;
+        if (!playerCol.enabled || !playerCol.gameObject.activeInHierarchy) return false;
+        if (player.Body != playerCol)
+        {
+            BindPlayer(player);
+            return playerCol != null;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 找当前真正由本机操控的玩家：
+    /// 1. 联机/本地 Host 流程：只认 LocalClient.PlayerObject；
+    /// 2. 离线直接 Play 场景：取场景里启用中的 PlayerController。
+    /// 联机已启动但玩家还没生成时必须返回空，绝不能退回场景里的旧离线玩家。
+    /// </summary>
+    private static PlayerController FindLocalPlayer()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager != null && manager.IsListening)
+        {
+            if (manager.LocalClient == null || manager.LocalClient.PlayerObject == null) return null;
+            PlayerController local = manager.LocalClient.PlayerObject.GetComponent<PlayerController>();
+            return local != null && local.isActiveAndEnabled && local.enabled ? local : null;
+        }
+
+        PlayerController[] candidates = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            PlayerController candidate = candidates[i];
+            if (candidate != null && candidate.isActiveAndEnabled && candidate.enabled)
+                return candidate;
+        }
+        return null;
+    }
+
     private bool OnTop()
     {
+        if (playerCol == null || col == null) return false;
         return playerCol.bounds.min.y >= col.bounds.max.y - standTolerance;
     }
 
     private void ApplyIgnore(bool ignore)
     {
-        if (ignore == ignoring || col == null || playerCol == null) return;
+        if (col == null || playerCol == null) return;
+        if (ignoring == ignore) return;
 
-        ignoring = ignore;
         Physics2D.IgnoreCollision(col, playerCol, ignore);
+        if (ignore) RestorePlayerLayer();
+        ignoring = ignore;
     }
 
-    private void ResolvePlayer()
+    private void RestorePlayerLayer()
     {
-        // 6.6 起 FindFirstObjectByType 废弃（它按实例 ID 排序，结果依赖创建顺序）。
-        // 玩家是唯一对象，取任意一个即可。
-        if (player == null) player = FindAnyObjectByType<PlayerController>();
-        if (player == null) return;
-
-        playerCol = player.Body;
+        if (player != null) player.AddPlatformLayer(gameObject.layer);
     }
 
-    /// <summary>让玩家穿过这块平台。按「下 + 空格」和向下冲刺都走这里。</summary>
+    /// <summary>
+    /// 让玩家从平台往下掉。由 PlayerController 在按下 + 下方向键时调用。
+    /// </summary>
     public void DropThrough(Collider2D body)
     {
         if (body == null || col == null) return;
 
-        playerCol = body;
-        forceIgnore = true;
-        forceEnd = Time.time + dropTime;
+        if (playerCol != body)
+        {
+            if (playerCol != null && ignoring) Physics2D.IgnoreCollision(col, playerCol, false);
+            playerCol = body;
+            if (player == null) player = body.GetComponent<PlayerController>();
+            ignoring = false;
+        }
 
-        ApplyIgnore(true);   // 立刻生效：下 + 空格那一帧就要开始往下掉，不能等下一个物理步
+        forceIgnore = true;
+        ignoreUntil = Time.time + dropTime;
+        ApplyIgnore(true);
+    }
+
+    private void OnDrawGizmosSelected()
+    {
+        BoxCollider2D c = col != null ? col : GetComponent<BoxCollider2D>();
+        if (c == null) return;
+
+        float top = c.bounds.max.y;
+        Gizmos.color = new Color(0.2f, 0.9f, 0.5f, 0.9f);
+        Gizmos.DrawLine(new Vector3(c.bounds.min.x, top, 0f), new Vector3(c.bounds.max.x, top, 0f));
     }
 }

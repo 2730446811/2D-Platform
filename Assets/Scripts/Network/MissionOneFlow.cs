@@ -41,15 +41,19 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [SerializeField] private NetworkWaveDirector cWave1Director;
     [SerializeField] private NetworkWaveDirector cWave2Director;
     [SerializeField] private NetworkWaveDirector cCaveDirector;
-    [Tooltip("最终逃跑阶段（EscapeRun）洞穴蝙蝠的追击速度；玩家基础移速 6，这里设为 6.6（比玩家快 10%，靠冲刺拉开）。")]
-    [Min(0f)]
-    [SerializeField] private float escapeCaveBatChaseSpeed = 6.6f;
+    [Tooltip("怪物数值统一入口（Mission 场景根对象 MonsterSettings）；最终逃跑阶段洞穴蝙蝠追击速度从它的 escapeBatChaseSpeed 读取。")]
+    [SerializeField] private MonsterSettings monsterSettings;
 
     [Header("区域与锚点")]
     [SerializeField] private Transform aPlayerSpawn;
+    [Tooltip("A 区波次触发区（Region_A/A_WaveTrigger），全员进入后由 MissionOneFlow 启动 A 区四小波")]
+    [SerializeField] private BoxCollider2D aWaveTrigger;
+    [Tooltip("B 区入口/波次触发区（Region_B/B_PlayArea），全员进入后才开始 B 区四小波")]
     [SerializeField] private BoxCollider2D bPlayArea;
     [SerializeField] private BoxCollider2D cWave1Trigger;
     [SerializeField] private BoxCollider2D cWave2Trigger;
+    [Tooltip("C 区最右洞穴触发区（Region_C/C_CaveTrigger），C2 清完后全员进入才启动洞穴持续蝙蝠")]
+    [SerializeField] private BoxCollider2D cCaveTrigger;
     [SerializeField] private BoxCollider2D cEscapeArea;
     [SerializeField] private Transform cSpawnPoint;
     [SerializeField] private Transform bNpcPoint;
@@ -65,8 +69,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [Header("Camera / 灯光（从 AreaExit 的 B、C 目标带入）")]
     [SerializeField] private Vector2 bCameraMin = new Vector2(530f, -11f);
     [SerializeField] private Vector2 bCameraMax = new Vector2(625f, 23f);
-    [SerializeField] private Vector2 cCameraMin = new Vector2(1003.32574f, -8f);
-    [SerializeField] private Vector2 cCameraMax = new Vector2(1149.56641f, 11f);
+    [SerializeField] private Vector2 cCameraMin = new Vector2(1003.32574f, -16f);
+    [SerializeField] private Vector2 cCameraMax = new Vector2(1149.56641f, 23f);
     [SerializeField] private Color bLightColor = new Color(1f, 0.9569f, 0.8392f, 1f);
     [SerializeField] private float bLightIntensity = 1f;
     [SerializeField] private Color cLightColor = new Color(1f, 0.9569f, 0.8392f, 1f);
@@ -83,6 +87,14 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [Min(0.5f)]
     [SerializeField] private float endingCinematicSeconds = 5f;
 
+    [Header("C4 倒计时（服务器权威）")]
+    [Tooltip("安放 C4 后到爆炸的倒计时秒数；按素材包提示 01 + 提示 02 + 常规滴答 + 最后 11 秒急促滴答对齐")]
+    [Min(5f)]
+    [SerializeField] private float c4FuseSeconds = 42f;
+    [Tooltip("剩余时间进入该秒数后切换为急促滴答，并持续到撤离读秒/爆炸")]
+    [Min(1f)]
+    [SerializeField] private float c4FastTickLeadSeconds = 11f;
+
     [Header("HUD")]
     [SerializeField] private bool showHud = true;
     [SerializeField] private bool showDebugStage;
@@ -96,13 +108,21 @@ public sealed class MissionOneFlow : NetworkBehaviour
     [SerializeField] private CanvasGroup endingCinematicGroup;
     [SerializeField] private TMP_Text debugStageText;
 
-    [Header("右上角提示文案 · A 区")]
-    [SerializeField, Tooltip("A 区出生后、进入波次触发区前")]
-    private string aHintAdvance = "向东方（右边）前往B区询问幸存者";
-    [SerializeField, Tooltip("A 区波次进行中（包含四小波之间的间隔）；运行时自动追加当前小波与剩余数量")]
-    private string aHintAmbush = "遭遇战！";
-    [SerializeField, Tooltip("A 区四小波清完后、前往 B 区途中")]
-    private string aHintContinue = "继续前进";
+    [Header("文案配置")]
+    [Tooltip("任务一所有玩家可见提示文案的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
 
     private readonly NetworkVariable<int> stage = new NetworkVariable<int>(
         (int)MissionStage.EnteringA,
@@ -121,15 +141,34 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
     private bool completionIssued;
     private bool referencesValidated;
+    private bool c4Detonated;
     private int lastLocalStage = -1;
     private float localBombHoldSeconds;
     private bool bombRequestPending;
     private float bombRequestPendingUntil;
     private MissionSaveData pendingResumeSave;
 
+    // 左上角提示文字缓存：阶段/波次/倒计时秒数不变时复用上次拼好的字符串，避免每帧产生 GC。
+    private GameTextConfig cachedHintConfig;
+    private string cachedCEnterHintText;
+    private int cachedCEnterWaves = int.MinValue;
+    private string cachedC4HintText;
+    private int cachedC4Second = int.MinValue;
+    private NetworkWaveDirector cachedWaveHintDirector;
+    private string cachedWaveHintPrefix;
+    private string cachedWaveHintText;
+    private bool cachedWaveHintActive;
+    private bool cachedWaveHintCleared;
+    private NetworkWaveDirector.WavePhase cachedWaveHintPhase;
+    private int cachedWaveHintNumber = -1;
+    private int cachedWaveHintTotal = -1;
+    private int cachedWaveHintRemaining = -1;
+
     public MissionStage CurrentStage => (MissionStage)stage.Value;
     public float StageTimer => stageTimer.Value;
     public bool IsBCaveExitUnlocked => bCaveExitUnlocked.Value;
+    public float C4FuseSeconds => Mathf.Max(1f, c4FuseSeconds);
+    public float C4FastTickLeadSeconds => Mathf.Clamp(c4FastTickLeadSeconds, 0.5f, C4FuseSeconds);
 
     /// <summary>B 区引导者当前是否可对话：B 区四小波已清完、且尚未打开去 C 区的传送门。</summary>
     public bool CanTalkToBGuide =>
@@ -145,6 +184,12 @@ public sealed class MissionOneFlow : NetworkBehaviour
         (cWave2Director != null && cWave2Director.IsSequenceActive) ||
         (cCaveDirector != null && cCaveDirector.IsSequenceActive);
 
+    private void Awake()
+    {
+        if (monsterSettings == null)
+            monsterSettings = FindAnyObjectByType<MonsterSettings>();
+    }
+
     public override void OnNetworkSpawn()
     {
         base.OnNetworkSpawn();
@@ -156,6 +201,7 @@ public sealed class MissionOneFlow : NetworkBehaviour
             stage.Value = (int)MissionStage.EnteringA;
             stageTimer.Value = 0f;
             bCaveExitUnlocked.Value = false;
+            c4Detonated = false;
             BeginQuestRunOnAuthority();
             ValidateReferencesOnce();
             pendingResumeSave = MissionSaveSystem.BeginMissionSession(this);
@@ -163,7 +209,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
                 StartCoroutine(ResumeCheckpointRoutine(pendingResumeSave));
             else
             {
-                Debug.Log("[MissionOneFlow] 新一局任务流程开始（EnteringA）。", this);
                 StartCoroutine(SaveNewRunCheckpointRoutine());
             }
         }
@@ -223,11 +268,15 @@ public sealed class MissionOneFlow : NetworkBehaviour
         switch (current)
         {
             case MissionStage.EnteringA:
-                if (aWaveDirector != null && aWaveDirector.IsCleared)
+                if (aWaveDirector == null) break;
+                if (aWaveDirector.IsCleared)
                 {
-                    Debug.Log("[MissionOneFlow] A 区已清空，前往 B 区。", this);
                     SetStageServer(MissionStage.TravelToB);
+                    break;
                 }
+                if (aWaveDirector.IsSequenceActive) break;
+                if (!AllAlivePlayersIn(aWaveTrigger)) break;
+                aWaveDirector.TryBeginSequenceServer();
                 break;
 
             case MissionStage.TravelToB:
@@ -242,7 +291,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
                     if (bLoopDirector != null && !bLoopDirector.TryBeginSequenceServer())
                         return;
                     SetStageServer(MissionStage.BHub);
-                    Debug.Log("[MissionOneFlow] 全队进入 B 区：开始 B 区四小波，清完后再找右侧引导者对话。", this);
                 }
                 break;
 
@@ -264,7 +312,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
                     cLightIntensity);
                 bCaveExitUnlocked.Value = false;
                 SetStageServer(MissionStage.EnteringC);
-                Debug.Log("[MissionOneFlow] 全员进入 B 区洞穴门口传送门：前往 C 区。", this);
                 break;
 
             case MissionStage.EnteringC:
@@ -287,17 +334,29 @@ public sealed class MissionOneFlow : NetworkBehaviour
             case MissionStage.CombatC2:
                 if (cWave2Director != null && cWave2Director.IsCleared)
                 {
-                    if (cCaveDirector != null && !cCaveDirector.TryBeginSequenceServer())
-                        return;
                     SetStageServer(MissionStage.CaveApproach);
                 }
                 break;
 
+            case MissionStage.CaveApproach:
+            {
+                // 洞穴持续蝙蝠不再随 C2 清场自动开始：必须全员进入最右侧洞穴触发区。
+                if (cCaveDirector == null || cCaveDirector.IsSequenceActive || cCaveDirector.IsCleared)
+                    break;
+                if (!AllAlivePlayersIn(cCaveTrigger)) break;
+                cCaveDirector.TryBeginSequenceServer();
+                break;
+            }
+
             case MissionStage.EscapeRun:
+                if (c4Detonated) break;
                 if (AllAlivePlayersIn(cEscapeArea))
                 {
                     SetStageServer(MissionStage.EscapeCountdown, Mathf.Max(0.1f, escapeCountdownSeconds));
-                    Debug.Log("[MissionOneFlow] 全员到达最左侧，开始 3 秒撤离倒计时。", this);
+                }
+                else if (TickStageTimer())
+                {
+                    DetonateC4Server();
                 }
                 break;
 
@@ -312,7 +371,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
                 if (TickStageTimer())
                 {
                     SetStageServer(MissionStage.EndingCinematic, Mathf.Max(0.5f, endingCinematicSeconds));
-                    Debug.Log("[MissionOneFlow] 引导者结局演出开始。", this);
                 }
                 break;
 
@@ -337,6 +395,27 @@ public sealed class MissionOneFlow : NetworkBehaviour
         return true;
     }
 
+    /// <summary>
+    /// C4 倒计时归零（未及时撤离）：停蝙蝠、清场，并无视无敌/华尔兹/复活甲直接击杀所有存活玩家。
+    /// 全员阵亡后由 MissionExtractGate 走统一的清团倒计时并返回大厅失败结算。
+    /// </summary>
+    private void DetonateC4Server()
+    {
+        if (!IsServer || c4Detonated) return;
+        c4Detonated = true;
+        if (cCaveDirector != null)
+            cCaveDirector.StopAndClearServer();
+
+        int killed = 0;
+        NetworkPlayer[] players = FindObjectsByType<NetworkPlayer>(FindObjectsInactive.Exclude);
+        foreach (NetworkPlayer player in players)
+        {
+            if (player == null || !player.IsAliveForTargeting) continue;
+            player.ServerKillByC4();
+            killed++;
+        }
+    }
+
     private void TeleportToEndingAndBeginCinematic()
     {
         Vector3 destination;
@@ -354,7 +433,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
             bLightColor,
             bLightIntensity);
         SetStageServer(MissionStage.EndingTeleport, Mathf.Max(0.5f, endingTeleportDelay));
-        Debug.Log("[MissionOneFlow] 倒计时结束：全队传送到 B 区引导者面前。", this);
     }
 
     private void CompleteMissionServer()
@@ -378,7 +456,6 @@ public sealed class MissionOneFlow : NetworkBehaviour
         completionIssued = true;
         SetStageServer(MissionStage.Completed);
         MissionRunTracker.CompleteSuccess();
-        Debug.Log("[MissionOneFlow] 任务一完成：已请求 LobbyRoom 并记录成功结算。", this);
     }
 
     private void SetStageServer(MissionStage next, float timer = 0f)
@@ -391,8 +468,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
         if (!IsServer) return;
         stage.Value = (int)next;
         stageTimer.Value = Mathf.Max(0f, timer);
-        if (next == MissionStage.EscapeRun && cCaveDirector != null)
-            cCaveDirector.SetBatChaseSpeedOverrideServer(escapeCaveBatChaseSpeed);
+        if (next == MissionStage.EscapeRun && cCaveDirector != null && monsterSettings != null)
+            cCaveDirector.SetBatChaseSpeedOverrideServer(monsterSettings.EscapeBatChaseSpeed);
         SyncQuestObjectivesForStage(next);
         if (allowAutoSave && MissionSaveSystem.IsAutoSaveStage(next))
             MissionSaveSystem.TrySaveCheckpoint(this);
@@ -411,7 +488,7 @@ public sealed class MissionOneFlow : NetworkBehaviour
             Debug.LogWarning("[MissionOneFlow] 进入任务场景时任务尚未接受，目标进度不会写入任务会话。", this);
     }
 
-    /// <summary>阶段到达时同步任务目标：A清场 → B拦截 → C炸洞 → 成功撤离。</summary>
+    /// <summary>阶段到达时同步任务目标：A清场 → B拦截 → C安放C4 → 成功撤离。</summary>
     private void SyncQuestObjectivesForStage(MissionStage reached)
     {
         QuestSession session = QuestSession.Instance;
@@ -562,7 +639,8 @@ public sealed class MissionOneFlow : NetworkBehaviour
         }
 
         MissionRunTracker.RestoreRunState(save.runElapsedSeconds, save.runKills, save.runCoins);
-        SetStageServer(restored, 0f, false);
+        c4Detonated = false;
+        SetStageServer(restored, restored == MissionStage.EscapeRun ? C4FuseSeconds : 0f, false);
 
         if (!skipTeleport)
         {
@@ -576,16 +654,13 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
         if (restored == MissionStage.BHub && bLoopDirector != null)
             bLoopDirector.TryBeginSequenceServer();
-        else if ((restored == MissionStage.CaveApproach || restored == MissionStage.EscapeRun) &&
-                 cCaveDirector != null)
+        else if (restored == MissionStage.EscapeRun && cCaveDirector != null)
         {
-            if (cCaveDirector.TryBeginSequenceServer() && restored == MissionStage.EscapeRun)
-                cCaveDirector.SetBatChaseSpeedOverrideServer(escapeCaveBatChaseSpeed);
+            // 读档回到洞穴中段/撤离阶段时，蝙蝠必须立刻继续追；CaveApproach 仍交给位置触发区判断。
+            if (cCaveDirector.TryBeginSequenceServer() && monsterSettings != null)
+                cCaveDirector.SetBatChaseSpeedOverrideServer(monsterSettings.EscapeBatChaseSpeed);
         }
 
-        Debug.Log("[MissionOneFlow] 已恢复检查点：" + restored + "，位置=("
-            + player.transform.position.x.ToString("0.0") + ","
-            + player.transform.position.y.ToString("0.0") + ")。", this);
         pendingResumeSave = null;
     }
 
@@ -642,6 +717,14 @@ public sealed class MissionOneFlow : NetworkBehaviour
     {
         MissionStage current = CurrentStage;
         if (current != MissionStage.CaveApproach)
+        {
+            localBombHoldSeconds = 0f;
+            bombRequestPending = false;
+            return;
+        }
+
+        // 洞穴蝙蝠波尚未开始时（例如 C2 刚清完还没走进洞穴），不允许提前安放炸弹。
+        if (cCaveDirector == null || !cCaveDirector.IsSequenceActive)
         {
             localBombHoldSeconds = 0f;
             bombRequestPending = false;
@@ -706,17 +789,17 @@ public sealed class MissionOneFlow : NetworkBehaviour
         }
 
         bCaveExitUnlocked.Value = true;
-        Debug.Log("[MissionOneFlow] 已与引导者完成对话：打开 B 区左侧洞穴门口的 C 区传送门。", this);
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
     private void RequestPlantBombRpc()
     {
         if (!IsSpawned || !IsServer || CurrentStage != MissionStage.CaveApproach) return;
+        if (cCaveDirector == null || !cCaveDirector.IsSequenceActive) return;
         if (cCavePoint == null || !AnyAlivePlayerInRange(cCavePoint.position, cCaveUseRange)) return;
 
-        SetStageServer(MissionStage.EscapeRun);
-        Debug.Log("[MissionOneFlow] 炸弹已安放：洞穴蝙蝠继续追，全队向左撤离。", this);
+        c4Detonated = false;
+        SetStageServer(MissionStage.EscapeRun, C4FuseSeconds);
     }
 
     private bool AllAlivePlayersIn(BoxCollider2D area)
@@ -787,12 +870,17 @@ public sealed class MissionOneFlow : NetworkBehaviour
         if (cWave1Director == null || cWave2Director == null) Debug.LogWarning("[MissionOneFlow] C 区波次引用不完整。", this);
         if (cCaveDirector == null) Debug.LogWarning("[MissionOneFlow] 未设置 cCaveDirector，C 区最终洞穴不会出蝙蝠。", this);
         if (aPlayerSpawn == null) Debug.LogWarning("[MissionOneFlow] 未设置 aPlayerSpawn，玩家将使用旧的 A 区硬编码出生点。", this);
-        if (bPlayArea == null || cWave1Trigger == null || cWave2Trigger == null || cEscapeArea == null)
+        if (aWaveTrigger == null || bPlayArea == null || cWave1Trigger == null ||
+            cWave2Trigger == null || cCaveTrigger == null || cEscapeArea == null)
             Debug.LogWarning("[MissionOneFlow] 区域触发引用不完整，流程会停住。", this);
         if (cSpawnPoint == null || bNpcPoint == null || cCavePoint == null)
             Debug.LogWarning("[MissionOneFlow] 传送/交互锚点引用不完整。", this);
         if (bCaveExitGate == null || bCaveExitZone == null)
             Debug.LogWarning("[MissionOneFlow] B 区洞穴传送门引用不完整，引导者对话后不会打开/触发前往 C 区的传送。", this);
+        if (TextConfig == null)
+            Debug.LogWarning("[MissionOneFlow] 未找到 Assets/Resources/Config/GameTextConfig.asset，左上角提示将不会显示。", this);
+        if (monsterSettings == null)
+            Debug.LogWarning("[MissionOneFlow] 未找到场景根对象 MonsterSettings，最终逃跑阶段不会覆盖洞穴蝙蝠追击速度。", this);
     }
 
     // ═════════════════════════════ HUD ═════════════════════════════
@@ -852,79 +940,141 @@ public sealed class MissionOneFlow : NetworkBehaviour
 
     private string GetHintText(MissionStage current)
     {
+        GameTextConfig cfg = TextConfig;
+        if (cfg == null) return string.Empty;
+
+        if (cfg != cachedHintConfig)
+        {
+            cachedHintConfig = cfg;
+            cachedCEnterHintText = null;
+            cachedCEnterWaves = int.MinValue;
+            cachedC4HintText = null;
+            cachedC4Second = int.MinValue;
+            cachedWaveHintDirector = null;
+            cachedWaveHintPrefix = null;
+            cachedWaveHintText = null;
+        }
+
         switch (current)
         {
             case MissionStage.EnteringA:
-                return GetArenaHint();
+                return GetArenaHint(cfg);
             case MissionStage.TravelToB:
-                return aHintContinue;
+                return cfg.aHintContinue;
             case MissionStage.EnteringB:
-                return "B 区 · 与队友一起走到安全营地";
+                return cfg.bEnterHint;
             case MissionStage.BHub:
-                return GetBHubHint();
+                return GetBHubHint(cfg);
             case MissionStage.EnteringC:
-                return "C 区 · 前往入口警戒区，迎击第一场战斗（4 小波）";
+                int c1Waves = cWave1Director != null ? Mathf.Max(1, cWave1Director.WaveCount) : 1;
+                if (cachedCEnterHintText == null || cachedCEnterWaves != c1Waves)
+                {
+                    cachedCEnterWaves = c1Waves;
+                    cachedCEnterHintText = string.Format(cfg.cEnterHintFormat, c1Waves);
+                }
+                return cachedCEnterHintText;
             case MissionStage.CombatC1:
-                return FormatWaveHint("C 区 · 第一警戒区", cWave1Director);
+                return FormatWaveHint(cfg, cfg.cWave1Label, cWave1Director);
             case MissionStage.PlatformRun:
-                return "利用悬空平台向右前进，进入第二道警戒区";
+                return cfg.platformHint;
             case MissionStage.CombatC2:
-                return FormatWaveHint("C 区 · 第二警戒区", cWave2Director);
+                return FormatWaveHint(cfg, cfg.cWave2Label, cWave2Director);
             case MissionStage.CaveApproach:
-                return "C 区 · 进入最右侧山洞，靠近后长按 F 安放炸弹";
+                if (cCaveDirector == null || !cCaveDirector.IsSequenceActive)
+                    return cfg.cCaveEnterHint;
+                return cfg.cCavePlantHint;
             case MissionStage.EscapeRun:
-                return "炸弹已安放！全队向左撤离，到最左侧集合";
+                if (StageTimer <= 0f)
+                    return cfg.c4ExplodedHint;
+                int remainingSecond = Mathf.CeilToInt(StageTimer);
+                if (cachedC4HintText == null || cachedC4Second != remainingSecond)
+                {
+                    cachedC4Second = remainingSecond;
+                    cachedC4HintText = string.Format(cfg.c4PlantedHintFormat, remainingSecond);
+                }
+                return cachedC4HintText;
             case MissionStage.EscapeCountdown:
-                return "全员到达！即将撤离";
+                return cfg.escapeCountdownHint;
             case MissionStage.EndingTeleport:
-                return "正在撤离……";
+                return cfg.endingTeleportHint;
             case MissionStage.Completed:
-                return "任务完成 · 正在返回大厅";
+                return cfg.completedHint;
             default:
                 return string.Empty;
         }
     }
 
-    /// <summary>A 区右上角提示：出生前进 → 遭遇战（带四小波/剩余数）→ 清完继续前进。</summary>
-    private string GetArenaHint()
+    /// <summary>A 区左上角提示：出生前进 → 遭遇战（带四小波/剩余数）→ 清完继续前进。</summary>
+    private string GetArenaHint(GameTextConfig cfg)
     {
-        if (aWaveDirector == null) return aHintAdvance;
-        if (aWaveDirector.IsCleared) return aHintContinue;
-        if (!aWaveDirector.IsSequenceActive) return aHintAdvance;
+        if (aWaveDirector == null) return cfg.aHintAdvance;
+        if (aWaveDirector.IsCleared) return cfg.aHintContinue;
+        if (!aWaveDirector.IsSequenceActive) return cfg.aHintAdvance;
 
-        return $"{aHintAmbush}  {GetWaveProgressText(aWaveDirector)}";
+        return FormatWaveHint(cfg, cfg.aHintAmbush, aWaveDirector);
     }
 
     /// <summary>B 区营地提示：清完四小波前显示波次进度，清完后提示找引导者，对话后提示回洞穴门口进传送门。</summary>
-    private string GetBHubHint()
+    private string GetBHubHint(GameTextConfig cfg)
     {
-        const string talkHint = "B 区 · 去右侧找到引导者（靠近后按 F 对话）";
-        const string returnHint = "B 区 · 返回左侧洞穴门口，进入传送门前往 C 区";
-        if (bLoopDirector == null) return talkHint;
+        if (bLoopDirector == null) return cfg.bHubTalkHint;
         if (bLoopDirector.IsSequenceActive)
-            return "B 区 · " + GetWaveProgressText(bLoopDirector);
+            return FormatWaveHint(cfg, cfg.bWaveLabel, bLoopDirector);
         if (!bLoopDirector.IsCleared)
-            return "B 区 · 准备迎击敌人";
-        return bCaveExitUnlocked.Value ? returnHint : talkHint;
+            return cfg.bHubPrepareHint;
+        return bCaveExitUnlocked.Value ? cfg.bHubReturnHint : cfg.bHubTalkHint;
     }
 
-    private static string FormatWaveHint(string prefix, NetworkWaveDirector director)
+    private string FormatWaveHint(GameTextConfig cfg, string prefix, NetworkWaveDirector director)
     {
         if (director == null) return prefix;
-        if (director.IsSequenceActive)
-            return prefix + "  " + GetWaveProgressText(director);
-        return director.IsCleared ? prefix + " · 已清空" : prefix;
-    }
 
-    private static string GetWaveProgressText(NetworkWaveDirector director)
-    {
-        if (director == null) return string.Empty;
+        bool active = director.IsSequenceActive;
+        bool cleared = director.IsCleared;
+        if (!active)
+        {
+            if (cachedWaveHintDirector == director && cachedWaveHintPrefix == prefix &&
+                !cachedWaveHintActive && cachedWaveHintCleared == cleared && cachedWaveHintText != null)
+                return cachedWaveHintText;
+
+            cachedWaveHintDirector = director;
+            cachedWaveHintPrefix = prefix;
+            cachedWaveHintActive = false;
+            cachedWaveHintCleared = cleared;
+            cachedWaveHintNumber = -1;
+            cachedWaveHintTotal = -1;
+            cachedWaveHintRemaining = -1;
+            cachedWaveHintText = cleared ? prefix + cfg.waveClearedSuffix : prefix;
+            return cachedWaveHintText;
+        }
+
         int totalWaves = Mathf.Max(0, director.WaveCount);
         int wave = Mathf.Clamp(director.CurrentWaveNumber, 1, Mathf.Max(1, totalWaves));
-        if (director.Phase == NetworkWaveDirector.WavePhase.Resting && totalWaves > 0)
-            return $"第 {wave}/{totalWaves} 小波已清空 · 下一波即将到来";
-        if (totalWaves > 0)
-            return $"第 {wave}/{totalWaves} 小波  剩余 {director.RemainingEnemyCount}";
-        return $"剩余 {director.RemainingEnemyCount}";
+        NetworkWaveDirector.WavePhase phase = director.Phase;
+        int remaining = director.RemainingEnemyCount;
+
+        if (cachedWaveHintDirector == director && cachedWaveHintPrefix == prefix &&
+            cachedWaveHintActive && cachedWaveHintCleared == cleared &&
+            cachedWaveHintPhase == phase && cachedWaveHintNumber == wave &&
+            cachedWaveHintTotal == totalWaves && cachedWaveHintRemaining == remaining &&
+            cachedWaveHintText != null)
+            return cachedWaveHintText;
+
+        cachedWaveHintDirector = director;
+        cachedWaveHintPrefix = prefix;
+        cachedWaveHintActive = true;
+        cachedWaveHintCleared = cleared;
+        cachedWaveHintPhase = phase;
+        cachedWaveHintNumber = wave;
+        cachedWaveHintTotal = totalWaves;
+        cachedWaveHintRemaining = remaining;
+
+        if (phase == NetworkWaveDirector.WavePhase.Resting && totalWaves > 0)
+            cachedWaveHintText = string.Format(cfg.waveRestingFormat, prefix, wave, totalWaves);
+        else if (totalWaves > 0)
+            cachedWaveHintText = string.Format(cfg.waveFightingFormat, prefix, wave, totalWaves, remaining);
+        else
+            cachedWaveHintText = string.Format(cfg.waveRemainingOnlyFormat, prefix, remaining);
+        return cachedWaveHintText;
     }
 }

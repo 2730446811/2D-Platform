@@ -72,7 +72,6 @@ public static class MissionSaveSystem
         }
 
         pendingContinue = true;
-        Debug.Log("[MissionSave] 已请求读取最近的自动存档：" + SavePath);
         return true;
     }
 
@@ -162,16 +161,13 @@ public static class MissionSaveSystem
         sessionUsesSave = true;
         if (!wantsContinue)
         {
-            bool removed = DeleteSaveFile("新单人任务开始");
-            Debug.Log("[MissionSave] 单人任务开始，自动检查点已启用" + (removed ? "（旧档已清理）。" : "。"));
+            DeleteSaveFile("新单人任务开始");
             return null;
         }
 
         if (TryLoad(out MissionSaveData data) && data.version == CurrentVersion &&
             IsResumeStage((MissionOneFlow.MissionStage)data.stage))
         {
-            Debug.Log("[MissionSave] 将恢复检查点：stage=" + (MissionOneFlow.MissionStage)data.stage
-                + "，位置=(" + data.playerX.ToString("0.0") + "," + data.playerY.ToString("0.0") + ")。");
             return data;
         }
 
@@ -239,7 +235,6 @@ public static class MissionSaveSystem
             if (!string.IsNullOrEmpty(folder) && !Directory.Exists(folder))
                 Directory.CreateDirectory(folder);
             File.WriteAllText(SavePath, JsonUtility.ToJson(data, true));
-            Debug.Log("[MissionSave] 已自动存档：" + stage + " → " + SavePath);
         }
         catch (Exception exception)
         {
@@ -249,18 +244,16 @@ public static class MissionSaveSystem
 
     public static string StageLabel(MissionOneFlow.MissionStage stage)
     {
-        switch (stage)
+        GameTextConfig config = Resources.Load<GameTextConfig>("Config/GameTextConfig");
+        config = HotUpdateRuntime.ResolveTextConfig(config);
+        int index = (int)stage;
+        if (config != null && config.saveStageLabels != null &&
+            index >= 0 && index < config.saveStageLabels.Length &&
+            !string.IsNullOrEmpty(config.saveStageLabels[index]))
         {
-            case MissionOneFlow.MissionStage.EnteringA: return "A 区起始";
-            case MissionOneFlow.MissionStage.TravelToB: return "A→B 途中";
-            case MissionOneFlow.MissionStage.EnteringB: return "B 区入口";
-            case MissionOneFlow.MissionStage.BHub: return "B 区营地（旧版检查点）";
-            case MissionOneFlow.MissionStage.EnteringC: return "C 区入口";
-            case MissionOneFlow.MissionStage.PlatformRun: return "C 区平台区";
-            case MissionOneFlow.MissionStage.CaveApproach: return "C 区洞穴";
-            case MissionOneFlow.MissionStage.EscapeRun: return "C 区撤离（旧版检查点）";
-            default: return stage.ToString();
+            return config.saveStageLabels[index];
         }
+        return stage.ToString();
     }
 
     /// <summary>MissionRunTracker 成功/失败结束时调用。只清理本局由单人 Host 创建的检查点。</summary>
@@ -268,9 +261,7 @@ public static class MissionSaveSystem
     {
         if (!sessionUsesSave) return;
         sessionUsesSave = false;
-        bool removed = DeleteSaveFile(success ? "任务成功" : "任务失败");
-        Debug.Log("[MissionSave] 任务结束（" + (success ? "成功" : "失败") + "），"
-            + (removed ? "已清除检查点。" : "没有检查点需要清除。"));
+        DeleteSaveFile(success ? "任务成功" : "任务失败");
     }
 
     private static bool TryLoad(out MissionSaveData data)
@@ -304,7 +295,6 @@ public static class MissionSaveSystem
         {
             if (!File.Exists(SavePath)) return false;
             File.Delete(SavePath);
-            Debug.Log("[MissionSave] 删除检查点（" + reason + "）。");
             return true;
         }
         catch (Exception exception)

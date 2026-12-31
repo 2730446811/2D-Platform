@@ -16,7 +16,23 @@ public sealed class AchievementPanelController : MonoBehaviour
     public Button openButton;         // AchievementButton
     public Button closeButton;        // CloseButton
 
+    [Header("文案配置")]
+    [Tooltip("成就面板解锁状态文案的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
     private string[] sceneRowTexts;
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
 
     private void Awake()
     {
@@ -79,6 +95,7 @@ public sealed class AchievementPanelController : MonoBehaviour
 
         AchievementRuntime.EnsureInitialized();
         AchievementService service = AchievementRuntime.Service;
+        GameTextConfig cfg = TextConfig;
 
         int count = Mathf.Min(rows.Length, AchievementIds.All.Length);
         for (int i = 0; i < count; i++)
@@ -87,8 +104,22 @@ public sealed class AchievementPanelController : MonoBehaviour
             if (row == null) continue;
 
             bool unlocked = service != null && service.IsUnlocked(AchievementIds.All[i]);
-            string state = unlocked ? "[已解锁]" : "[未解锁]";
-            row.text = sceneRowTexts[i] + "　" + state;
+            string state = unlocked ? cfg?.achievementUnlockedText : cfg?.achievementLockedText;
+            row.text = FormatText(cfg?.achievementRowFormat, sceneRowTexts[i], state ?? string.Empty);
+        }
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (System.FormatException)
+        {
+            Debug.LogWarning("[AchievementPanel] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
         }
     }
 }

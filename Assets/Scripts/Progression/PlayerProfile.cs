@@ -121,7 +121,6 @@ public static class PlayerProfile
             Debug.LogWarning("[PlayerProfile] 保存档案失败：" + ex.Message);
         }
 
-        Debug.Log("[PlayerProfile] gold=" + data.gold + " 已保存到 " + filePath);
         Changed?.Invoke();
     }
 

@@ -18,6 +18,22 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
     [SerializeField] private TextMeshProUGUI[] choiceDescriptions = new TextMeshProUGUI[3];
     [SerializeField] private TextMeshProUGUI[] choiceStackTexts = new TextMeshProUGUI[3];
 
+    [Header("文案配置")]
+    [Tooltip("升级三选一所有玩家可见说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
+
     private NetworkPlayer boundPlayer;
     private bool choiceRequestInFlight;
     private bool offerWasOpen;
@@ -34,6 +50,8 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
         }
 
         if (window != null) window.SetActive(false);
+        if (TextConfig == null)
+            Debug.LogWarning("[UpgradeChoicePanel] 未找到 Assets/Resources/Config/GameTextConfig.asset，升级卡品质与层数文字将不会显示。", this);
     }
 
     private void OnEnable()
@@ -109,6 +127,7 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
         if (window != null) window.SetActive(hasOffer);
         if (!hasOffer) return;
 
+        GameTextConfig cfg = TextConfig;
         for (int i = 0; i < choiceButtons.Length; i++)
         {
             bool active = i < offerIds.Length;
@@ -130,11 +149,11 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
                     ? boundPlayer.DescribeUpgrade(definition)
                     : UpgradeCatalog.Describe(definition, default);
             if (choiceMetaTexts[i] != null)
-                choiceMetaTexts[i].text = RarityName(definition.Rarity);
+                choiceMetaTexts[i].text = RarityName(definition.Rarity, cfg);
             if (choiceStackTexts[i] != null)
             {
                 int stacks = boundPlayer.GetUpgradeStacks(definition.Id);
-                choiceStackTexts[i].text = "已有 " + stacks + " / " + definition.MaxStacks + " 层";
+                choiceStackTexts[i].text = FormatText(cfg?.upgradeStackFormat, stacks, definition.MaxStacks);
             }
         }
     }
@@ -207,14 +226,28 @@ public sealed class UpgradeChoicePanel : MonoBehaviour
         boundPlayer.RequestUpgradeChoice(offerIds[optionIndex]);
     }
 
-    private static string RarityName(UpgradeRarity rarity)
+    private static string RarityName(UpgradeRarity rarity, GameTextConfig cfg)
     {
         switch (rarity)
         {
-            case UpgradeRarity.Rare: return "稀有";
-            case UpgradeRarity.Epic: return "史诗";
-            case UpgradeRarity.Legendary: return "传说";
-            default: return "普通";
+            case UpgradeRarity.Rare: return cfg?.upgradeRarityRareText ?? string.Empty;
+            case UpgradeRarity.Epic: return cfg?.upgradeRarityEpicText ?? string.Empty;
+            case UpgradeRarity.Legendary: return cfg?.upgradeRarityLegendaryText ?? string.Empty;
+            default: return cfg?.upgradeRarityCommonText ?? string.Empty;
+        }
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (System.FormatException)
+        {
+            Debug.LogWarning("[UpgradeChoicePanel] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
         }
     }
 }

@@ -1,0 +1,15 @@
+{
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "config/text_overrides.json",
+      "sha256": ""
+    },
+    {
+      "path": "config/upgrade_overrides.json",
+      "sha256": ""
+    }
+  ],
+  "spriteBundle": "",
+  "spriteBundleSha256": ""
+}

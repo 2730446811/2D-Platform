@@ -1,3 +1,5 @@
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
@@ -27,10 +29,13 @@ public sealed class LobbyDropPodGate : MonoBehaviour
     [Tooltip("未接任务时靠近出发点显示在 HRY 对话面板里的提示文字。")]
     [SerializeField] private string departureHintText = "去接受下任务再出发吧。";
 
+    private const float PlayerScanInterval = 0.25f;
     private bool loading;
     private bool countingDown;
     private readonly HashSet<PlayerController> playersInZone = new HashSet<PlayerController>();
     private float countdownRemaining;
+    private PlayerController[] cachedPlayers = Array.Empty<PlayerController>();
+    private float nextPlayerScanTime;
 
     /// <summary>当前是否正在读秒。以后给读秒文字做界面时，直接读这个属性。</summary>
     public bool IsCountingDown => countingDown && !loading;
@@ -74,7 +79,8 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         PlayerController player = other.GetComponentInParent<PlayerController>();
         if (player == null || player.IsDead) return;
 
-        playersInZone.Add(player);
+        if (playersInZone.Add(player))
+            nextPlayerScanTime = 0f;
     }
 
     private void OnTriggerExit2D(Collider2D other)
@@ -83,7 +89,10 @@ public sealed class LobbyDropPodGate : MonoBehaviour
 
         PlayerController player = other.GetComponentInParent<PlayerController>();
         if (player != null)
+        {
             playersInZone.Remove(player);
+            nextPlayerScanTime = 0f;
+        }
     }
 
     private void Update()
@@ -106,14 +115,21 @@ public sealed class LobbyDropPodGate : MonoBehaviour
 
         HideDepartureHint();
 
-        PlayerController[] allPlayers = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
+        // 玩家总数不需要每帧全场扫描：定时刷新缓存，有人进出触发区时立即补扫一次。
+        if (Time.unscaledTime >= nextPlayerScanTime)
+        {
+            nextPlayerScanTime = Time.unscaledTime + PlayerScanInterval;
+            cachedPlayers = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude);
+        }
+
+        PlayerController[] allPlayers = cachedPlayers;
         int aliveTotal = 0;
         int arrived = 0;
         bool everyoneReady = allPlayers.Length > 0;
 
         foreach (PlayerController player in allPlayers)
         {
-            if (player == null || player.IsDead) continue;
+            if (player == null || !player.gameObject.activeInHierarchy || player.IsDead) continue;
             aliveTotal++;
             if (playersInZone.Contains(player))
                 arrived++;
@@ -134,8 +150,6 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         {
             countingDown = true;
             countdownRemaining = Mathf.Max(0.1f, countdownSeconds);
-            Debug.Log("[LobbyDropPodGate] 全员到齐（" + arrived + "/" + aliveTotal + "），开始 "
-                + countdownRemaining.ToString("0.0") + " 秒读秒。", this);
         }
 
         countdownRemaining -= Time.deltaTime;
@@ -153,7 +167,6 @@ public sealed class LobbyDropPodGate : MonoBehaviour
             // 并且 NGO 不知道发生了什么；必须由 NetworkSceneManager 统一加载。
             if (!networkManager.IsServer)
             {
-                Debug.Log("[LobbyDropPodGate] 全员到齐、读秒完成；等待房主统一切换任务场景。", this);
                 return;
             }
 
@@ -168,7 +181,6 @@ public sealed class LobbyDropPodGate : MonoBehaviour
             SceneEventProgressStatus status = sceneManager.LoadScene(missionSceneName, LoadSceneMode.Single);
             if (status == SceneEventProgressStatus.Started)
             {
-                Debug.Log("[LobbyDropPodGate] 读秒完成，房主发起联机场景切换：" + missionSceneName, this);
                 return;
             }
 
@@ -179,8 +191,67 @@ public sealed class LobbyDropPodGate : MonoBehaviour
             return;
         }
 
-        Debug.Log("[LobbyDropPodGate] 读秒完成，加载任务场景：" + missionSceneName, this);
-        SceneManager.LoadScene(missionSceneName);
+        StartCoroutine(StartSoloHostAndLoadMissionRoutine());
+    }
+
+    /// <summary>
+    /// 单人默认流程：大厅保持普通单机界面，不要求玩家先去邀请台创建房间；
+    /// 出发时临时把本局升级为本地 Host，让任务流程、波次和玩家都走同一套标准网络生成链路。
+    /// </summary>
+    private IEnumerator StartSoloHostAndLoadMissionRoutine()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        LobbyNetworkCommands commands = LobbyNetworkCommands.Instance;
+        if (manager == null || commands == null)
+        {
+            Debug.LogError("[LobbyDropPodGate] 单人出发失败：缺少 NetworkManager 或 LobbyNetworkCommands。", this);
+            ReturnToGateAfterSoloStartFailure();
+            yield break;
+        }
+
+        if (!commands.StartSoloHostForMission())
+        {
+            Debug.LogError("[LobbyDropPodGate] 单人出发失败：本地 Host 启动失败（" + commands.LastMessage + "）。", this);
+            ReturnToGateAfterSoloStartFailure();
+            yield break;
+        }
+
+        // 和主菜单读档一致：等 NGO 完成本地 Host 连接并生成本机 NetworkPlayer 后，再切 Mission。
+        float deadline = Time.realtimeSinceStartup + 8f;
+        while (Time.realtimeSinceStartup < deadline)
+        {
+            if (manager.IsListening && manager.IsServer && manager.SceneManager != null &&
+                manager.ConnectedClientsList.Count >= 1 &&
+                manager.LocalClient != null && manager.LocalClient.PlayerObject != null)
+                break;
+            yield return null;
+        }
+
+        yield return null;
+        if (!manager.IsListening || !manager.IsServer || manager.SceneManager == null ||
+            manager.LocalClient == null || manager.LocalClient.PlayerObject == null)
+        {
+            Debug.LogError("[LobbyDropPodGate] 单人出发失败：本地 Host 或本地玩家没有在超时前就绪。", this);
+            if (manager.IsListening) manager.Shutdown();
+            ReturnToGateAfterSoloStartFailure();
+            yield break;
+        }
+
+        SceneEventProgressStatus status =
+            manager.SceneManager.LoadScene(missionSceneName, LoadSceneMode.Single);
+        if (status != SceneEventProgressStatus.Started)
+        {
+            Debug.LogError("[LobbyDropPodGate] 单人出发失败：无法载入 Mission（" + status + "）。", this);
+            if (manager.IsListening) manager.Shutdown();
+            ReturnToGateAfterSoloStartFailure();
+        }
+    }
+
+    private void ReturnToGateAfterSoloStartFailure()
+    {
+        loading = false;
+        countingDown = false;
+        countdownRemaining = 0f;
     }
 
     private void LateUpdate()
@@ -198,7 +269,6 @@ public sealed class LobbyDropPodGate : MonoBehaviour
         if (!countingDown) return;
         countingDown = false;
         countdownRemaining = 0f;
-        Debug.Log("[LobbyDropPodGate] 读秒取消：" + reason + "。", this);
     }
 
     /// <summary>只有本机的玩家站在出发点里，且没有开面板挡着时，才自动弹出旁边 HRY 的提示。</summary>
@@ -254,6 +324,8 @@ public sealed class LobbyDropPodGate : MonoBehaviour
             countdownRemaining = 0f;
         }
         playersInZone.Clear();
+        cachedPlayers = Array.Empty<PlayerController>();
+        nextPlayerScanTime = 0f;
         if (countdownView != null) countdownView.Hide();
         HideDepartureHint();
     }

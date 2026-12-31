@@ -1,0 +1,270 @@
+using System.Collections.Generic;
+using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+/// <summary>
+/// 联机大厅的开关层。它只负责把当前单机大厅交给 NetworkManager：
+/// - Host：本地开服，NetworkManager 用 PlayerPrefab 生成 Host 玩家；
+/// - Client：连接并等服务器生成自己的玩家；
+/// - 无论单人还是联机，普通大厅里的 Player 仍是单机基线，不去改它。
+/// 正式 UI/房间查询会在下一步接入这里，本脚本不自己画界面。
+/// </summary>
+[DisallowMultipleComponent]
+public sealed class LobbyNetworkCommands : MonoBehaviour
+{
+    public const ushort DefaultPort = 7777;
+    public const int MaxPlayers = 4;
+
+    public static LobbyNetworkCommands Instance { get; private set; }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        Instance = null;
+    }
+
+    [SerializeField] private string lastMessage = "";
+
+    private readonly List<GameObject> offlinePlayers = new List<GameObject>();
+    private NetworkManager manager;
+    private UnityTransport transport;
+
+    public string LastMessage => lastMessage;
+    public bool IsListening => manager != null && manager.IsListening;
+    public int ConnectedClientCount => manager != null ? manager.ConnectedClientsIds.Count : 0;
+
+    private void Awake()
+    {
+        // 主菜单和大厅场景各摆了一份 NetworkBootstrap：从主菜单进入大厅时，
+        // 主菜单那份已经被 NGO 设为常驻并占住 NetworkManager.Singleton，
+        // 大厅里这份如果不处理就会变成第二个 NetworkManager，导致 Singleton 指向没监听的旧实例。
+        // 这里只保留先创建的常驻实例，后加载的副本整份销毁。
+        if (Instance != null && Instance != this)
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        Instance = this;
+        manager = GetComponent<NetworkManager>();
+        transport = GetComponent<UnityTransport>();
+        if (manager != null) manager.OnClientDisconnectCallback += HandleClientDisconnect;
+        SceneManager.sceneLoaded += HandleSceneLoaded;
+        Enemy.AnyEnemyDied += HandleAnyEnemyDied;
+    }
+
+    private void OnDestroy()
+    {
+        if (manager != null) manager.OnClientDisconnectCallback -= HandleClientDisconnect;
+        SceneManager.sceneLoaded -= HandleSceneLoaded;
+        Enemy.AnyEnemyDied -= HandleAnyEnemyDied;
+        if (Instance == this)
+        {
+            Instance = null;
+        }
+    }
+
+    // 房主关闭房间后，客户端自己并不调用 Shutdown，而是收到这个回调后自动回主菜单。
+    private void HandleClientDisconnect(ulong clientId)
+    {
+        if (manager == null || manager.IsServer) return;
+        if (SessionMenuController.IsReturningToMainMenu) return;
+
+        Debug.LogWarning($"[LobbyNetworkCommands] 与主机断开连接（reason={manager.DisconnectReason}），自动返回主菜单。", this);
+        if (SessionMenuController.Instance != null)
+            SessionMenuController.Instance.ReturnToMainMenuAfterDisconnect();
+    }
+
+    // 进入 Mission 后，场景里还带着给单人流程准备的原 Player。
+    // 联机时真正的玩家是 NetworkManager 生成的 NetworkPlayer，应该把原 Player 隐藏；
+    // 单机时不监听网络状态，什么都不做，保留原来的单人流程。
+    private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        // 成功撤离回到大厅时任务阶段是“已完成”；大厅需要回到“未接受”，玩家才能再次接任务开下一局。
+        if (scene.name == "LobbyRoom" && (manager == null || !manager.IsListening || manager.IsServer))
+            ResetCompletedQuestForNewCycle();
+
+        if (manager != null && manager.IsListening)
+        {
+            DisableOfflinePlayers();
+
+            // 每次进入 Mission 都是新的一局：全队等级、经验、升级和武器槽清零。
+            // 只由房主改服务器权威数据，再由 NetworkVariable/NetworkList 同步给客户端。
+            if (manager.IsServer && scene.name == "Mission")
+                NetworkPlayer.ServerResetAllRunProgression();
+
+            // 撤离成功或任务失败都会由 NetworkSceneManager 把全队带回大厅。
+            // 房主在切换完成后统一把服务器血量回满，并让各 Owner 复位死亡/输入状态。
+            if (manager.IsServer && scene.name == "LobbyRoom")
+                NetworkPlayer.ServerReviveAllInLobby();
+        }
+    }
+
+    private void ResetCompletedQuestForNewCycle()
+    {
+        QuestSession session = QuestSession.Instance;
+        if (session == null || !session.IsAuthority) return;
+        if (session.State.Phase != QuestPhase.Completed) return;
+
+        if (session.ServerReset())
+        {
+            Debug.Log("[LobbyNetworkCommands] 已回到大厅：上一局任务已完成，任务状态重置为未接受，可重新接取。", this);
+        }
+    }
+
+    /// <summary>
+    /// 敌人死亡事件在房主（真实 Enemy.Die）和客户端（仅受击反馈）都会触发。
+    /// 共享经验只由房主结算一次，然后给每个已生成 NetworkPlayer 的玩家加同样的经验。
+    /// </summary>
+    private void HandleAnyEnemyDied(Enemy enemy)
+    {
+        if (manager == null || !manager.IsServer || enemy == null) return;
+        if (SceneManager.GetActiveScene().name != "Mission") return;
+
+        int reward = Mathf.Max(0, enemy.experienceReward);
+        if (reward > 0)
+            NetworkPlayer.ServerAwardSharedExperience(reward);
+    }
+
+    /// <summary>本地开房。listenAddress 用 0.0.0.0 可接受局域网连接，同机测试用 127.0.0.1。</summary>
+    public bool StartHostLobby(string listenAddress = "0.0.0.0")
+    {
+        if (!CanStart())
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(listenAddress))
+        {
+            listenAddress = "0.0.0.0";
+        }
+
+        DisableOfflinePlayers();
+        NetworkHandshake.Prepare(manager);
+        manager.NetworkConfig.ConnectionData = NetworkHandshake.BuildPayload();
+        transport.SetConnectionData("127.0.0.1", DefaultPort, listenAddress.Trim());
+        lastMessage = $"开房：监听 {listenAddress.Trim()}:{DefaultPort}";
+
+        bool started = manager.StartHost();
+        if (!started)
+        {
+            RestoreOfflinePlayers();
+            lastMessage = "开房失败，已恢复单机大厅。";
+            Debug.LogError("[LobbyNetworkCommands] NetworkManager.StartHost() 返回 false。", this);
+            return false;
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] {lastMessage}");
+        return true;
+    }
+
+    /// <summary>
+    /// 单人模式下从大厅出发时调用：自动启动本地 Host（不需要玩家先去邀请台点“创建房间”），
+    /// 并保留大厅里已经接受的任务状态，随后由出发门通过 NetworkSceneManager 载入 Mission。
+    /// </summary>
+    public bool StartSoloHostForMission()
+    {
+        QuestSession session = QuestSession.Instance;
+        session?.PrepareAuthorityStateForSoloHost();
+
+        bool started = StartHostLobby("0.0.0.0");
+        if (!started)
+        {
+            session?.CancelPreparedSoloHost();
+        }
+
+        return started;
+    }
+
+    /// <summary>连接 Host 的大厅。此时还不能移动，等服务器生成 NetworkPlayer 后才接管输入。</summary>
+    public bool StartClientLobby(string address)
+    {
+        if (!CanStart())
+        {
+            return false;
+        }
+
+        address = string.IsNullOrWhiteSpace(address) ? "127.0.0.1" : address.Trim();
+        DisableOfflinePlayers();
+        NetworkHandshake.Prepare(manager);
+        manager.NetworkConfig.ConnectionData = NetworkHandshake.BuildPayload();
+        transport.SetConnectionData(address, DefaultPort);
+        lastMessage = $"连接：{address}:{DefaultPort}";
+
+        bool started = manager.StartClient();
+        if (!started)
+        {
+            RestoreOfflinePlayers();
+            lastMessage = "连接失败，已恢复单机大厅。";
+            Debug.LogError("[LobbyNetworkCommands] NetworkManager.StartClient() 返回 false。", this);
+            return false;
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] {lastMessage}");
+        return true;
+    }
+
+    public void Shutdown()
+    {
+        if (manager != null && manager.IsListening)
+        {
+            manager.Shutdown();
+        }
+    }
+
+    private bool CanStart()
+    {
+        if (manager == null || transport == null)
+        {
+            lastMessage = "缺少 NetworkManager 或 UnityTransport。";
+            Debug.LogError("[LobbyNetworkCommands] " + lastMessage, this);
+            return false;
+        }
+
+        if (manager.IsListening || manager.IsServer || manager.IsClient)
+        {
+            lastMessage = "联机已经在进行中。";
+            return false;
+        }
+
+        return true;
+    }
+
+    // 单机基线里的 Player 没有 NetworkObject：开始联机前隐藏它，
+    // 真正的玩家由 NetworkManager 的 PlayerPrefab 生成。若启动失败则还原，保证单人不受影响。
+    private void DisableOfflinePlayers()
+    {
+        offlinePlayers.Clear();
+
+        foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsInactive.Include))
+        {
+            if (player.GetComponent<NetworkObject>() != null)
+            {
+                continue;
+            }
+
+            if (player.gameObject.activeSelf)
+            {
+                offlinePlayers.Add(player.gameObject);
+                player.gameObject.SetActive(false);
+            }
+        }
+
+        Debug.Log($"[LobbyNetworkCommands] 已隐藏单机基线 Player：{offlinePlayers.Count} 个");
+    }
+
+    private void RestoreOfflinePlayers()
+    {
+        foreach (GameObject player in offlinePlayers)
+        {
+            if (player != null)
+            {
+                player.SetActive(true);
+            }
+        }
+
+        offlinePlayers.Clear();
+    }
+}

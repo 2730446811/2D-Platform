@@ -102,6 +102,9 @@ public class CoinUI : MonoBehaviour
 
     private bool textOwned;           // 脚本当前是否在接管文字
     private string cachedText;        // 上次写给 TMP 的内容
+    private int cachedDisplayCoins = int.MinValue;
+    private string cachedTextFormat;
+    private int cachedShortenFrom = int.MinValue;
     private string textBeforeOwn;     // 接管前你自己写的字，放手时还给你
 
     // ═════════════════════════════ 生命周期 ═════════════════════════════
@@ -252,13 +255,22 @@ public class CoinUI : MonoBehaviour
 
         if (string.IsNullOrEmpty(textFormat)) return;
 
-        string s = string.Format(textFormat, FormatCoins(Mathf.RoundToInt(display)));
-
-        // TMP 每改一次 text 就要重排整段文字，先比对，没变就不塞
-        if (s != cachedText)
+        // 显示值、格式和缩写阈值都没变化时不用每帧重新格式化；滚动结束后不再产生字符串分配。
+        int shownCoins = Mathf.RoundToInt(display);
+        if (cachedText == null || shownCoins != cachedDisplayCoins ||
+            textFormat != cachedTextFormat || shortenFrom != cachedShortenFrom)
         {
-            valueText.text = s;
-            cachedText = s;
+            cachedDisplayCoins = shownCoins;
+            cachedTextFormat = textFormat;
+            cachedShortenFrom = shortenFrom;
+            string s = string.Format(textFormat, FormatCoins(shownCoins));
+
+            // TMP 每改一次 text 就要重排整段文字，先比对，没变就不塞
+            if (s != cachedText)
+            {
+                valueText.text = s;
+                cachedText = s;
+            }
         }
     }
 
@@ -275,6 +287,9 @@ public class CoinUI : MonoBehaviour
 
         textOwned = false;
         cachedText = null;
+        cachedDisplayCoins = int.MinValue;
+        cachedTextFormat = null;
+        cachedShortenFrom = int.MinValue;
     }
 
     /// <summary>
@@ -335,7 +350,7 @@ public class CoinUI : MonoBehaviour
         }
 
         if (icon == null || valueText == null)
-            Debug.Log($"[CoinUI] 引用没找全（icon={icon != null}, text={valueText != null}）。" +
-                      "把 Coin 或 CoinQuantity 拖进 Inspector 对应栏即可。", this);
+            Debug.LogWarning($"[CoinUI] 引用没找全（icon={icon != null}, text={valueText != null}）。" +
+                             "把 Coin 或 CoinQuantity 拖进 Inspector 对应栏即可。", this);
     }
 }

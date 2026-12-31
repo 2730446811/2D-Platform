@@ -65,6 +65,9 @@ public enum SfxId
     KillSuper1,
     KillSuper2,
     BombPlanted,
+
+    // C4 倒计时音频补齐：第二段提示音。放在末尾，不改变已有枚举值。
+    C4Warning2,
 }
 
 /// <summary>

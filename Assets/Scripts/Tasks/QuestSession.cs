@@ -31,6 +31,7 @@ public sealed class QuestSession : MonoBehaviour
     private readonly QuestState clientView = new QuestState();
     private NetworkManager manager;
     private bool callbacksRegistered;
+    private bool preserveAuthorityStateOnNextServerStart;
 
     /// <summary>状态变化（接受、推进目标、完成、重置、收到房主同步）时触发。</summary>
     public event Action StateChanged;
@@ -112,10 +113,32 @@ public sealed class QuestSession : MonoBehaviour
         manager.CustomMessagingManager?.UnregisterNamedMessageHandler(StateMessage);
         manager.CustomMessagingManager?.RegisterNamedMessageHandler(StateMessage, HandleStateMessage);
 
-        authoritativeState.Reset();
-        lastLog = "房主开局：任务状态已重置为未接受。";
+        if (preserveAuthorityStateOnNextServerStart)
+        {
+            // 单人模式出发时，本地 Host 是为这一局临时启动的：保留大厅里已经接受的任务。
+            preserveAuthorityStateOnNextServerStart = false;
+            lastLog = "单人本地 Host 启动：保留大厅已接受的任务状态。";
+        }
+        else
+        {
+            authoritativeState.Reset();
+            lastLog = "房主开局：任务状态已重置为未接受。";
+        }
+
         NotifyChanged();
         BroadcastStateToAll();
+    }
+
+    /// <summary>单人出发前调用：下一次本地 StartHost 不清空当前已接受的任务。</summary>
+    public void PrepareAuthorityStateForSoloHost()
+    {
+        preserveAuthorityStateOnNextServerStart = true;
+    }
+
+    /// <summary>本地 StartHost 失败时撤销保留标记，避免影响之后的房主开局。</summary>
+    public void CancelPreparedSoloHost()
+    {
+        preserveAuthorityStateOnNextServerStart = false;
     }
 
     private void HandleServerStopped(bool wasHost)
@@ -146,7 +169,6 @@ public sealed class QuestSession : MonoBehaviour
         int requested = 0;
         reader.ReadValueSafe(out requested);
 
-        Debug.Log("[QuestSession] 收到客户端 " + senderClientId + " 的接受任务请求：" + (QuestId)requested);
         if (TryAcceptOnAuthority((QuestId)requested))
         {
             SendStateTo(senderClientId);
@@ -196,12 +218,11 @@ public sealed class QuestSession : MonoBehaviour
     {
         if (!authoritativeState.Accept(questId))
         {
-            Debug.Log("[QuestSession] 无法接受任务：" + questId + "，当前状态 " + authoritativeState.GetPhaseText());
+            Debug.LogWarning("[QuestSession] 无法接受任务：" + questId + "，当前状态 " + authoritativeState.GetPhaseText());
             return false;
         }
 
         lastLog = "房主已接受任务：" + (QuestCatalog.Get(questId)?.Title ?? questId.ToString());
-        Debug.Log("[QuestSession] " + lastLog);
         NotifyChanged();
         BroadcastStateToAll();
         return true;

@@ -12,6 +12,30 @@ public static class NetworkHandshake
 {
     public const ushort ProtocolVersion = 1;
     public const string GameId = "coop-slime-demo";
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private static GameTextConfig TextConfig
+    {
+        get
+        {
+            GameTextConfig config = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(config);
+        }
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (FormatException)
+        {
+            Debug.LogWarning("[NetworkHandshake] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
+        }
+    }
 
     [Serializable]
     private class Hello
@@ -20,6 +44,7 @@ public static class NetworkHandshake
         public string game;
         public string version;
         public string build;
+        public string hotUpdate;
     }
 
     public static string VersionLabel => $"{Application.version} ({Application.buildGUID})";
@@ -32,6 +57,7 @@ public static class NetworkHandshake
             game = GameId,
             version = Application.version ?? string.Empty,
             build = Application.buildGUID ?? string.Empty,
+            hotUpdate = HotUpdateRuntime.ContentSignature,
         };
         return Encoding.UTF8.GetBytes(JsonUtility.ToJson(hello));
     }
@@ -53,12 +79,13 @@ public static class NetworkHandshake
                                 NetworkManager.ConnectionApprovalResponse response)
     {
         NetworkManager manager = NetworkManager.Singleton;
+        GameTextConfig cfg = TextConfig;
         response.Approved = false;
         response.CreatePlayerObject = false;
 
         if (manager == null)
         {
-            response.Reason = "服务器尚未就绪。";
+            response.Reason = cfg?.handshakeServerNotReadyText ?? string.Empty;
             return;
         }
 
@@ -67,7 +94,6 @@ public static class NetworkHandshake
         {
             response.Approved = true;
             response.CreatePlayerObject = true;
-            Debug.Log($"[NetworkHandshake] 本机 Host 已通过；version={VersionLabel}");
             return;
         }
 
@@ -80,7 +106,7 @@ public static class NetworkHandshake
 
         if (reserved > LobbyNetworkCommands.MaxPlayers)
         {
-            response.Reason = $"房间已满（最多 {LobbyNetworkCommands.MaxPlayers} 人）。";
+            response.Reason = FormatText(cfg?.handshakeRoomFullFormat, LobbyNetworkCommands.MaxPlayers);
             Debug.LogWarning($"[NetworkHandshake] 拒绝 client={request.ClientNetworkId}：{response.Reason}");
             return;
         }
@@ -95,25 +121,29 @@ public static class NetworkHandshake
 
             if (string.IsNullOrWhiteSpace(json))
             {
-                reject = "缺少联机握手数据。";
+                reject = cfg?.handshakeMissingPayloadText ?? string.Empty;
             }
             else
             {
                 hello = JsonUtility.FromJson<Hello>(json);
                 if (hello == null)
-                    reject = "握手数据无法解析。";
+                    reject = cfg?.handshakeParseFailedText ?? string.Empty;
                 else if (hello.protocol != ProtocolVersion)
-                    reject = $"协议版本不一致（服务器 {ProtocolVersion}，客户端 {hello.protocol}）。";
+                    reject = FormatText(cfg?.handshakeProtocolMismatchFormat, ProtocolVersion, hello.protocol);
                 else if (!string.Equals(hello.game, GameId, StringComparison.Ordinal))
-                    reject = "不是同一个游戏的客户端。";
+                    reject = cfg?.handshakeWrongGameText ?? string.Empty;
                 else if (!string.Equals(hello.version, Application.version ?? string.Empty, StringComparison.Ordinal)
                          || !string.Equals(hello.build, Application.buildGUID ?? string.Empty, StringComparison.Ordinal))
-                    reject = $"构建版本不一致（服务器 {VersionLabel}，客户端 {hello.version} ({hello.build})）。";
+                    reject = FormatText(cfg?.handshakeBuildMismatchFormat, VersionLabel, hello.version + " (" + hello.build + ")");
+                else if (!string.Equals(hello.hotUpdate ?? string.Empty, HotUpdateRuntime.ContentSignature,
+                             StringComparison.Ordinal))
+                    reject = FormatText(cfg?.handshakeHotUpdateMismatchFormat,
+                        HotUpdateRuntime.ContentSignature, hello.hotUpdate);
             }
         }
         catch (Exception exception)
         {
-            reject = "握手数据无法解析：" + exception.GetType().Name;
+            reject = FormatText(cfg?.handshakeParseFailedDetailFormat, exception.GetType().Name);
         }
 
         if (reject != null)
@@ -125,6 +155,5 @@ public static class NetworkHandshake
 
         response.Approved = true;
         response.CreatePlayerObject = true;
-        Debug.Log($"[NetworkHandshake] 接受 client={request.ClientNetworkId} {VersionLabel}；当前 {manager.ConnectedClientsIds.Count}/{LobbyNetworkCommands.MaxPlayers}");
     }
 }

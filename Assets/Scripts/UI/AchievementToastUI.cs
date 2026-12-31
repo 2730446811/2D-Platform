@@ -22,10 +22,26 @@ public sealed class AchievementToastUI : MonoBehaviour
     public float fadeOutSeconds = 0.3f;
     public float slideDistance = 24f;
 
+    [Header("文案配置")]
+    [Tooltip("成就弹窗标题与说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
     private readonly Queue<string> pending = new Queue<string>();
     private Vector2 restPosition;
     private float shownAt;
     private bool showing;
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
 
     private void Awake()
     {
@@ -120,14 +136,23 @@ public sealed class AchievementToastUI : MonoBehaviour
 
     private void BeginShow(string id)
     {
+        GameTextConfig cfg = TextConfig;
+        int index = System.Array.IndexOf(AchievementIds.All, id);
         if (titleText != null)
-            titleText.text = AchievementIds.GetTitle(id);
+            titleText.text = ResolveEntry(cfg?.achievementTitles, index, id ?? string.Empty);
         if (descriptionText != null)
-            descriptionText.text = AchievementIds.GetDescription(id);
+            descriptionText.text = ResolveEntry(cfg?.achievementDescriptions, index, string.Empty);
 
         shownAt = Time.unscaledTime;
         showing = true;
         group.alpha = 0f;
         card.anchoredPosition = restPosition + Vector2.down * slideDistance;
+    }
+
+    private static string ResolveEntry(string[] entries, int index, string fallback)
+    {
+        if (entries != null && index >= 0 && index < entries.Length && !string.IsNullOrEmpty(entries[index]))
+            return entries[index];
+        return fallback;
     }
 }

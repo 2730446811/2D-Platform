@@ -3,33 +3,12 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 白幕过渡（ScreenTransition）：不切场景，全屏渐白 → 在全白的那一瞬间可切换背景 → 再渐回透明。
-/// 两种用法，看 Backgrounds 怎么填：
-///   A. 只当白幕过渡（分层视差背景用这种）：Backgrounds 留空 / 不足 2 张 → 只保留 FadeImage 的渐白渐透明，
-///      不碰任何背景、不报错；B 键切换不启用。远景/中景/近景交给每层身上的 ParallaxLayer 管。
-///   B. 经典两张平面背景轮换（第30课最初那版）：Backgrounds 拖满 2 张以上 → 按 B 在它们之间循环切换，
-///      并顺带把这几张背景钉在窗口上 + 自动铺满（pinToWindow / fitToCamera 只在这个模式下生效）。
+/// 白幕过渡（ScreenTransition）：全屏白色遮罩的渐白 / 渐透明组件。
+/// 旧版第 30 课的 F8 双背景轮换演示已移除；Backgrounds 留空时只保留 FadeImage 的白幕控制。
+/// 背景轮换需要时仍可由场景事件直接调用 SwitchBackground()；分层视差背景交给 ParallaxLayer。
 ///
-/// 和视频原版（ScreenChange + 三个 Animator 动画 + Invoke）的区别：
-///   - 不建 Animator：渐白 / 渐透明就是改 Image.color.a 的补间，两段时长在 Inspector 里各一个数字；
-///   - 不写 Invoke("ChangeImage", time)：协程走完「渐白」才切图，换图时机和动画天然对齐，不会错位；
-///   - 按键走你项目的 GameInput：新增一个 SwitchBg 动作（默认 B 键）；
-///   - busy 防连按：过渡途中再按直接忽略，不会叠出两段渐变把透明度弄乱。
-///
-/// 背景为什么需要「钉住」：
-///   相机挂了 CameraFollow 会跟着角色在地图上跑，而背景是放在世界里的 Sprite，
-///   不处理的话角色一往前走、背景就留在原地被甩出屏幕。
-///   这里在 LateUpdate 里把背景中心对齐到相机中心（pinToWindow），
-///   并默认按相机视野自动放大到刚好盖满（fitToCamera），Game 窗口换宽高比也不露边。
-///
-/// 场景里怎么摆（以 Main 为例）：
-///   1. 两张背景图放场景（排序层 BackGround），位置随便摆，脚本会接管它们的位置和缩放；
-///   2. Canvas 下右键 ▸ UI ▸ Image，命名 FadeImage，Rect Transform 拉成全屏，颜色白色，
-///      把 Raycast Target 取消勾选（不然它会挡住鼠标点击）；
-///   3. 在 Canvas 下新建空物体 ScreenTransition，挂本脚本：
-///        Fade Image   → 拖 FadeImage
-///        Backgrounds  → 数组长度 2，依次拖 背景一、背景二
-///   4. 运行按 B：渐白 → 换背景 → 渐透明；过渡结束后再按可切回第一张。
+/// 相机挂了 CameraFollow 会跟着角色在地图上跑；若场景配置了可轮换背景，
+/// 脚本会在 LateUpdate 里按 pinToWindow / fitToCamera 把背景对齐到相机视野。
 /// </summary>
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(200)]   // 必须晚于 CameraFollow（默认执行顺序 0）的 LateUpdate，否则背景会比相机慢一帧，移动时边缘发抖
@@ -70,8 +49,7 @@ public class ScreenTransition : MonoBehaviour
 
     // ───────────────────────────── 状态 ─────────────────────────────
     private int index;
-    private bool busy;
-    private bool canSwitch;    // Backgrounds 配满 2 张才启用「按 B 切背景 + 钉窗口」；留空就只当白幕
+    private bool canSwitch;    // Backgrounds 配满 2 张才启用背景轮换与钉窗口；留空就只当白幕
 
     private Camera cam;
     private SpriteRenderer[] bgRenderers;
@@ -117,35 +95,15 @@ public class ScreenTransition : MonoBehaviour
         PinAndFit();   // 开局先摆好，避免第一帧还停在原始位置
     }
 
-    private void Update()
-    {
-        if (busy || !canSwitch) return;
-
-        // 走项目统一的 GameInput，不在脚本里直接读键盘（以后改键、手柄都只改 GameInput 一处）
-        if (GameInput.SwitchBg.WasPressedThisFrame())
-            StartCoroutine(SwitchRoutine());
-    }
-
     // 相机在 CameraFollow 的 LateUpdate 里才移动；本脚本按 DefaultExecutionOrder(200) 排在它后面，
     // 同一帧把背景贴上去，不会出现「背景比相机慢一帧」的边缘抖动。
     private void LateUpdate()
     {
-        if (canSwitch) PinAndFit();   // 只有经典两图模式才需要把背景钉窗口；分层视差由 ParallaxLayer 负责
+        if (canSwitch) PinAndFit();   // 只有两图模式才需要把背景钉窗口；分层视差由 ParallaxLayer 负责
     }
 
     // ═════════════════════════════ 切换 ═════════════════════════════
-    private IEnumerator SwitchRoutine()
-    {
-        busy = true;
-
-        yield return Fade(0f, 1f, fadeOutTime);    // ① 透明 → 全白
-        SwitchBackground();                        // ② 全白这一瞬间换图，玩家看不到跳变
-        yield return Fade(1f, 0f, fadeInTime);     // ③ 全白 → 透明
-
-        busy = false;
-    }
-
-    /// <summary>切到下一张背景（循环）。以后想改成「走到某个区域自动切」，在触发区里直接调这个方法就行。</summary>
+    /// <summary>切到下一张背景（循环）。需要换背景时由场景事件或触发区直接调用。</summary>
     public void SwitchBackground()
     {
         if (!canSwitch) return;

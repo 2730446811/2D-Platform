@@ -18,6 +18,22 @@ public sealed class MainMenuSavePanel : MonoBehaviour
     public TMP_Text infoText;         // 中间文字：存档摘要 / 没有存档时的提示（场景里写好的默认提示会保留）
     public Button closeButton;        // “关闭”按钮
 
+    [Header("文案配置")]
+    [Tooltip("主菜单存档面板所有玩家可见说明的唯一入口：Project 窗口打开 Assets/Resources/Config/GameTextConfig.asset 修改")]
+    [SerializeField] private GameTextConfig textConfig;
+
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private GameTextConfig TextConfig
+    {
+        get
+        {
+            if (textConfig == null)
+                textConfig = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(textConfig);
+        }
+    }
+
     private MainMenuController controller;
     private string sceneInfoText;
     private bool isOpen;
@@ -34,6 +50,8 @@ public sealed class MainMenuSavePanel : MonoBehaviour
         if (loadButton != null) loadButton.onClick.AddListener(HandleLoadClicked);
         if (closeButton != null) closeButton.onClick.AddListener(Close);
         if (infoText != null) sceneInfoText = infoText.text;
+        if (TextConfig == null)
+            Debug.LogWarning("[MainMenuSavePanel] 未找到 Assets/Resources/Config/GameTextConfig.asset，存档摘要将不会显示。", this);
 
         // 运行时默认关闭（编辑器场景里可以保持激活方便摆位置）
         Close();
@@ -85,21 +103,40 @@ public sealed class MainMenuSavePanel : MonoBehaviour
         MissionOneFlow.MissionStage stage = (MissionOneFlow.MissionStage)data.stage;
         int totalSeconds = Mathf.Max(0, Mathf.FloorToInt(data.runElapsedSeconds));
         string elapsed = (totalSeconds / 60).ToString("00") + ":" + (totalSeconds % 60).ToString("00");
-        infoText.text = "上次存档：" + MissionSaveSystem.StageLabel(stage)
-            + "\n用时 " + elapsed + "  ·  击杀 " + data.runKills + "  ·  金币 " + data.runCoins
-            + "\n保存于 " + FormatSavedAt(data.savedAtUnixSeconds);
+        GameTextConfig cfg = TextConfig;
+        infoText.text = FormatText(cfg?.savePanelSummaryFormat,
+            MissionSaveSystem.StageLabel(stage),
+            elapsed,
+            data.runKills,
+            data.runCoins,
+            FormatSavedAt(data.savedAtUnixSeconds, cfg?.savePanelSavedAtUnknown));
     }
 
-    private static string FormatSavedAt(long unixSeconds)
+    private static string FormatSavedAt(long unixSeconds, string unknownText)
     {
-        if (unixSeconds <= 0) return "未知";
+        string unknown = unknownText ?? string.Empty;
+        if (unixSeconds <= 0) return unknown;
         try
         {
             return DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         }
         catch (ArgumentOutOfRangeException)
         {
-            return "未知";
+            return unknown;
+        }
+    }
+
+    private static string FormatText(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (FormatException)
+        {
+            Debug.LogWarning("[MainMenuSavePanel] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
         }
     }
 

@@ -167,9 +167,6 @@ public sealed class MissionIntroController : MonoBehaviour
         timelinePlaybackStarted = true;
         director.Play();
 
-        Debug.Log($"[MissionIntro] Timeline 开始：资源={director.playableAsset.name}，时长={director.duration:0.00}s，" +
-                  $"开场放大={Mathf.Max(1f, stage.introZoomFactor):0.00} 倍，出生点 x={player.transform.position.x:0.00}。", this);
-
         double timeout = director.duration > 0d ? director.duration + 5d : 5d;
         double deadline = Time.unscaledTimeAsDouble + timeout;
         while (!finished && Time.unscaledTimeAsDouble < deadline)
@@ -249,7 +246,6 @@ public sealed class MissionIntroController : MonoBehaviour
         if (director != null) director.stopped -= HandleDirectorStopped;
 
         RestoreSceneState();
-        Debug.Log("[MissionIntro] 结束：演出完成，已切回主相机并恢复 HUD/真实角色/操控。（" + reason + "）", this);
     }
 
     /// <summary>恢复到正常游玩表现。可重复调用；失败兜底也走这里。</summary>

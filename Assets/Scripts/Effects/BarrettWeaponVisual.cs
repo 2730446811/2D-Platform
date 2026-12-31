@@ -45,6 +45,8 @@ public sealed class BarrettWeaponVisual : MonoBehaviour
     private float muzzleLightRemaining;
     private SpriteRenderer ownerVisual;
     private Vector3 gunRestLocalPosition;
+    // 辅助激光每帧做一次射线检测；复用固定缓冲区，避免每帧分配 RaycastHit2D 数组。
+    private readonly RaycastHit2D[] laserHitBuffer = new RaycastHit2D[32];
 
     private void Awake()
     {
@@ -153,17 +155,18 @@ public sealed class BarrettWeaponVisual : MonoBehaviour
             maxDistance = Mathf.Min(maxDistance, Mathf.Max(0.1f, maxRange));
         Vector2 endPoint = origin + direction * maxDistance;
 
-        RaycastHit2D[] hits = Physics2D.RaycastAll(origin, direction, maxDistance, blockMask);
+        int hitCount = Physics2D.RaycastNonAlloc(origin, direction, laserHitBuffer, maxDistance, blockMask);
         float nearest = float.MaxValue;
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider2D col = hits[i].collider;
+            RaycastHit2D hit = laserHitBuffer[i];
+            Collider2D col = hit.collider;
             if (col == null || col.isTrigger) continue;
             if (col.transform.IsChildOf(transform)) continue;
-            if (hits[i].distance < nearest)
+            if (hit.distance < nearest)
             {
-                nearest = hits[i].distance;
-                endPoint = hits[i].point;
+                nearest = hit.distance;
+                endPoint = hit.point;
             }
         }
 

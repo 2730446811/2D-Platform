@@ -42,21 +42,33 @@ public static class GameInput
     public static InputAction ShopBag { get { EnsureInit(); return shopBag; } }
     public static InputAction Weapon1 { get { EnsureInit(); return weapon1; } }
     public static InputAction Weapon2 { get { EnsureInit(); return weapon2; } }
-    public static InputAction SwitchBg { get { EnsureInit(); return switchBg; } }   // 切换背景
-    public static InputAction Hit { get { EnsureInit(); return hit; } }     // 调试：播受击动画
-    public static InputAction Dead { get { EnsureInit(); return dead; } }   // 调试：直接死
     public static InputAction Map { get { EnsureInit(); return map; } }     // 任务一：开关地图（暂不进改键清单）
 
     // ═════════════════════════════ 内部状态 ═════════════════════════════
     private static bool ready;
-    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, switchBg, hit, dead, map;
+    private static InputAction move, moveY, jump, attack, dash, drop, interact, cancel, map;
     private static InputAction potionHealth, potionMana, shopBag, weapon1, weapon2;
 
     private static readonly List<InputAction> all = new List<InputAction>(18);
     private static readonly List<RebindTarget> rebindTargets = new List<RebindTarget>(24);
+    private static InputActionRebindingExtensions.RebindingOperation activeRebindOperation;
 
     /// <summary>可改键位清单。做设置界面时直接遍历这个，不用一个个去找动作。</summary>
     public static IReadOnlyList<RebindTarget> RebindTargets { get { EnsureInit(); return rebindTargets; } }
+
+    /// <summary>当前是否正在等玩家按下新键。</summary>
+    public static bool IsRebinding => activeRebindOperation != null;
+
+    /// <summary>
+    /// 这次按下是否来自鼠标/触屏等指针设备。
+    /// 用于区分“鼠标点 UI 按钮时顺带触发了同一个动作”和“键盘主动按下面板键”。
+    /// </summary>
+    public static bool WasPointerPress(InputAction action)
+    {
+        if (action == null) return false;
+        InputControl control = action.activeControl;
+        return control != null && control.device is Pointer;
+    }
 
     /// <summary>一条「可以改的键」：显示名 + 属于哪个动作 + 是第几条绑定。</summary>
     public readonly struct RebindTarget
@@ -83,10 +95,11 @@ public static class GameInput
     private static void ResetStatics()
     {
         ready = false;
-        move = moveY = jump = attack = dash = drop = interact = cancel = switchBg = hit = dead = map = null;
+        move = moveY = jump = attack = dash = drop = interact = cancel = map = null;
         potionHealth = potionMana = shopBag = weapon1 = weapon2 = null;
         all.Clear();
         rebindTargets.Clear();
+        activeRebindOperation = null;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -137,7 +150,7 @@ public static class GameInput
         dash.AddBinding("<Keyboard>/rightShift");
         dash.AddBinding("<Gamepad>/rightShoulder");
 
-        // 下键：单独按没用，和空格一起按才是「从单向平台掉下去」
+        // 下键：单独按就从脚下平台往下掉（单向平台与移动平台通用）；「下 + 空格」旧组合也保留
         drop = new InputAction("Drop", InputActionType.Button, "<Keyboard>/s");
         drop.AddBinding("<Keyboard>/downArrow");
         drop.AddBinding("<Gamepad>/dpad/down");
@@ -157,14 +170,6 @@ public static class GameInput
         weapon1 = new InputAction("Weapon1", InputActionType.Button, "<Keyboard>/1");
         weapon2 = new InputAction("Weapon2", InputActionType.Button, "<Keyboard>/2");
 
-        // 切换背景（第30课演示用）。B 已经是商店背包，旧演示键挪到 F8；
-        // 仍在 only-有背景列表的旧场景启用，现代关卡不受影响。
-        switchBg = new InputAction("SwitchBg", InputActionType.Button, "<Keyboard>/f8");
-
-        // 调试键：不进改键清单。正式版删之前先确认没有别的脚本在读它们
-        hit = new InputAction("Hit", InputActionType.Button, "<Keyboard>/f9");
-        dead = new InputAction("Dead", InputActionType.Button, "<Keyboard>/k");
-
         // 任务一地图：只做开关，暂不加入改键清单，避免撑开设置面板现有固定布局。
         map = new InputAction("Map", InputActionType.Button, "<Keyboard>/m");
 
@@ -181,40 +186,48 @@ public static class GameInput
         all.Add(shopBag);
         all.Add(weapon1);
         all.Add(weapon2);
-        all.Add(switchBg);
-        all.Add(hit);
-        all.Add(dead);
         all.Add(map);
     }
 
     // ═════════════════════════════ 改键 ═════════════════════════════
     private static void BuildRebindTargets()
     {
+        GameTextConfig config = Resources.Load<GameTextConfig>("Config/GameTextConfig");
+        config = HotUpdateRuntime.ResolveTextConfig(config);
+        string[] labels = config != null ? config.keybindActionLabels : null;
+
         // 只列键盘/鼠标：手柄绑定不让玩家改，省掉「同一动作键盘手柄互相覆盖」的一整类问题。
         // 第二个参数是这个绑定当前用的默认路径，用来定位它是第几条（不写死下标，加键后不会错位）。
-        Add("左移", move, "<Keyboard>/a");
-        Add("右移", move, "<Keyboard>/d");
-        Add("左移（方向键）", move, "<Keyboard>/leftArrow");
-        Add("右移（方向键）", move, "<Keyboard>/rightArrow");
+        Add(GetKeybindLabel(labels, 0), move, "<Keyboard>/a");
+        Add(GetKeybindLabel(labels, 1), move, "<Keyboard>/d");
+        Add(GetKeybindLabel(labels, 2), move, "<Keyboard>/leftArrow");
+        Add(GetKeybindLabel(labels, 3), move, "<Keyboard>/rightArrow");
 
-        Add("上（冲刺方向）", moveY, "<Keyboard>/w");
-        Add("下（冲刺方向）", moveY, "<Keyboard>/s");
-        Add("上（方向键）", moveY, "<Keyboard>/upArrow");
-        Add("下（方向键）", moveY, "<Keyboard>/downArrow");
+        Add(GetKeybindLabel(labels, 4), moveY, "<Keyboard>/w");
+        Add(GetKeybindLabel(labels, 5), moveY, "<Keyboard>/s");
+        Add(GetKeybindLabel(labels, 6), moveY, "<Keyboard>/upArrow");
+        Add(GetKeybindLabel(labels, 7), moveY, "<Keyboard>/downArrow");
 
-        Add("跳跃", jump, "<Keyboard>/space");
-        Add("攻击", attack, "<Mouse>/leftButton");
-        Add("冲刺", dash, "<Keyboard>/leftShift");
-        Add("冲刺（副键）", dash, "<Keyboard>/rightShift");
-        Add("下穿平台", drop, "<Keyboard>/s");
-        Add("下穿平台（方向键）", drop, "<Keyboard>/downArrow");
-        Add("交互", interact, "<Keyboard>/f");
-        Add("关闭对话", cancel, "<Keyboard>/escape");
-        Add("血瓶", potionHealth, "<Keyboard>/e");
-        Add("蓝瓶", potionMana, "<Keyboard>/g");
-        Add("背包", shopBag, "<Keyboard>/b");
-        Add("武器 1", weapon1, "<Keyboard>/1");
-        Add("武器 2", weapon2, "<Keyboard>/2");
+        Add(GetKeybindLabel(labels, 8), jump, "<Keyboard>/space");
+        Add(GetKeybindLabel(labels, 9), attack, "<Mouse>/leftButton");
+        Add(GetKeybindLabel(labels, 10), dash, "<Keyboard>/leftShift");
+        Add(GetKeybindLabel(labels, 11), dash, "<Keyboard>/rightShift");
+        Add(GetKeybindLabel(labels, 12), drop, "<Keyboard>/s");
+        Add(GetKeybindLabel(labels, 13), drop, "<Keyboard>/downArrow");
+        Add(GetKeybindLabel(labels, 14), interact, "<Keyboard>/f");
+        Add(GetKeybindLabel(labels, 15), cancel, "<Keyboard>/escape");
+        Add(GetKeybindLabel(labels, 16), potionHealth, "<Keyboard>/e");
+        Add(GetKeybindLabel(labels, 17), potionMana, "<Keyboard>/g");
+        Add(GetKeybindLabel(labels, 18), shopBag, "<Keyboard>/b");
+        Add(GetKeybindLabel(labels, 19), weapon1, "<Keyboard>/1");
+        Add(GetKeybindLabel(labels, 20), weapon2, "<Keyboard>/2");
+    }
+
+    private static string GetKeybindLabel(string[] labels, int index)
+    {
+        if (labels != null && index >= 0 && index < labels.Length && !string.IsNullOrEmpty(labels[index]))
+            return labels[index];
+        return "#" + (index + 1);
     }
 
     private static void Add(string label, InputAction action, string defaultPath)
@@ -258,6 +271,13 @@ public static class GameInput
             return;
         }
 
+        if (activeRebindOperation != null)
+        {
+            Debug.LogWarning("[GameInput] 上一次改键监听还没结束，本次请求被忽略。");
+            onFinished?.Invoke(false);
+            return;
+        }
+
         // 监听期间先把所有动作关掉：否则玩家按空格去绑冲刺，跳跃会在同一帧一起触发。
         // 操作本身不走这些 action，所以关掉不影响收键。
         SetAllEnabled(false);
@@ -271,6 +291,7 @@ public static class GameInput
             .WithControlsExcluding("<Gamepad>/*")          // 改键盘键时别被手柄抢走
             .OnComplete(o =>
             {
+                if (ReferenceEquals(activeRebindOperation, o)) activeRebindOperation = null;
                 string conflict = WhoUses(action, bindingIndex, o.selectedControl);
                 if (conflict != null)
                 {
@@ -286,12 +307,33 @@ public static class GameInput
             })
             .OnCancel(o =>
             {
+                if (ReferenceEquals(activeRebindOperation, o)) activeRebindOperation = null;
                 o.Dispose();
                 SetAllEnabled(true);
                 onFinished?.Invoke(false);
             });
 
+        activeRebindOperation = op;
         op.Start();
+    }
+
+    /// <summary>外部取消当前改键监听（例如关闭按键设置面板、返回主菜单），不会保存任何改动。</summary>
+    public static void CancelRebind()
+    {
+        InputActionRebindingExtensions.RebindingOperation op = activeRebindOperation;
+        activeRebindOperation = null;
+        if (op == null) return;
+
+        try
+        {
+            op.Cancel();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning("[GameInput] 取消改键监听时出现异常：" + exception.Message);
+            op.Dispose();
+            SetAllEnabled(true);
+        }
     }
 
     /// <summary>

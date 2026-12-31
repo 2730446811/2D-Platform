@@ -1,3 +1,4 @@
+using System;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -9,6 +10,30 @@ public sealed partial class NetworkPlayer
 {
     private const int SupplyHealthPotion = 1;
     private const int SupplyManaPotion = 2;
+    private const string DefaultTextConfigResourcePath = "Config/GameTextConfig";
+
+    private static GameTextConfig SupplyTextConfig
+    {
+        get
+        {
+            GameTextConfig config = Resources.Load<GameTextConfig>(DefaultTextConfigResourcePath);
+            return HotUpdateRuntime.ResolveTextConfig(config);
+        }
+    }
+
+    private static string SupplyFormat(string format, params object[] args)
+    {
+        if (string.IsNullOrEmpty(format)) return string.Empty;
+        try
+        {
+            return string.Format(format, args);
+        }
+        catch (FormatException)
+        {
+            Debug.LogWarning("[NetworkPlayerSupplies] GameTextConfig 文案占位符格式有误：" + format);
+            return format;
+        }
+    }
 
     private readonly NetworkVariable<int> personalCoins = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
@@ -180,9 +205,10 @@ public sealed partial class NetworkPlayer
     private void ServerTryBuySupply(int supplyType, ulong senderClientId)
     {
         if (!IsServer || !IsSpawned || senderClientId != OwnerClientId) return;
+        GameTextConfig cfg = SupplyTextConfig;
         if (health == null || health.IsDead)
         {
-            NotifySupplyOwner("倒地中，无法购物。");
+            NotifySupplyOwner(cfg?.supplyShopDownedNotice ?? string.Empty);
             return;
         }
 
@@ -193,13 +219,13 @@ public sealed partial class NetworkPlayer
         {
             price = HealthPotionPrice;
             currentCount = healthPotionCount.Value;
-            itemName = "生命药水";
+            itemName = cfg?.supplyItemHealthName ?? string.Empty;
         }
         else if (supplyType == SupplyManaPotion)
         {
             price = ManaPotionPrice;
             currentCount = manaPotionCount.Value;
-            itemName = "法力药水";
+            itemName = cfg?.supplyItemManaName ?? string.Empty;
         }
         else
         {
@@ -208,19 +234,19 @@ public sealed partial class NetworkPlayer
 
         if (currentCount >= MaxSupplyStack)
         {
-            NotifySupplyOwner(itemName + "背包已满。");
+            NotifySupplyOwner(SupplyFormat(cfg?.supplyBackpackFullFormat, itemName));
             return;
         }
         if (personalCoins.Value < price)
         {
-            NotifySupplyOwner("金币不足，买不了" + itemName + "。");
+            NotifySupplyOwner(SupplyFormat(cfg?.supplyNotEnoughGoldNoticeFormat, itemName));
             return;
         }
 
         personalCoins.Value -= price;
         if (supplyType == SupplyHealthPotion) healthPotionCount.Value++;
         else manaPotionCount.Value++;
-        NotifySupplyOwner("购买了" + itemName + "：" + price + " 金币。");
+        NotifySupplyOwner(SupplyFormat(cfg?.supplyBuySuccessFormat, itemName, price));
     }
 
     public void RequestUsePotion(int supplyType)
@@ -241,9 +267,10 @@ public sealed partial class NetworkPlayer
     private void ServerTryUsePotion(int supplyType, ulong senderClientId)
     {
         if (!IsServer || !IsSpawned || senderClientId != OwnerClientId) return;
+        GameTextConfig cfg = SupplyTextConfig;
         if (health == null || health.IsDead)
         {
-            NotifySupplyOwner("倒地中，无法使用药水。");
+            NotifySupplyOwner(cfg?.supplyUsePotionDownedNotice ?? string.Empty);
             return;
         }
 
@@ -251,12 +278,12 @@ public sealed partial class NetworkPlayer
         {
             if (healthPotionCount.Value <= 0)
             {
-                NotifySupplyOwner("没有生命药水。");
+                NotifySupplyOwner(SupplyFormat(cfg?.supplyNoPotionFormat, cfg?.supplyItemHealthName));
                 return;
             }
             if (health.CurrentHp >= health.MaxHp)
             {
-                NotifySupplyOwner("生命值已满，不消耗生命药水。");
+                NotifySupplyOwner(cfg?.supplyHealthFullNotice ?? string.Empty);
                 return;
             }
             int beforeHp = health.CurrentHp;
@@ -267,23 +294,23 @@ public sealed partial class NetworkPlayer
             if (IsOwner && potionHealVisual != null)
                 potionHealVisual.Play();
             healthPotionCount.Value--;
-            NotifySupplyOwner("使用了生命药水，恢复了 " + Mathf.Max(0, healedHp - beforeHp) + " 点生命。");
+            NotifySupplyOwner(SupplyFormat(cfg?.supplyHealthUsedFormat, Mathf.Max(0, healedHp - beforeHp)));
         }
         else if (supplyType == SupplyManaPotion)
         {
             if (manaPotionCount.Value <= 0)
             {
-                NotifySupplyOwner("没有法力药水。");
+                NotifySupplyOwner(SupplyFormat(cfg?.supplyNoPotionFormat, cfg?.supplyItemManaName));
                 return;
             }
             if (mana.Value >= MaxMana - 0.01f)
             {
-                NotifySupplyOwner("法力已满，不消耗法力药水。");
+                NotifySupplyOwner(cfg?.supplyManaFullNotice ?? string.Empty);
                 return;
             }
             mana.Value = Mathf.Min(MaxMana, mana.Value + ManaPotionRestore);
             manaPotionCount.Value--;
-            NotifySupplyOwner("使用了法力药水。");
+            NotifySupplyOwner(cfg?.supplyManaUsedNotice ?? string.Empty);
         }
     }
 
@@ -315,9 +342,10 @@ public sealed partial class NetworkPlayer
     private void ServerTryDiscardSupply(int supplyType, ulong senderClientId)
     {
         if (!IsServer || !IsSpawned || senderClientId != OwnerClientId) return;
+        GameTextConfig cfg = SupplyTextConfig;
         if (health == null || health.IsDead)
         {
-            NotifySupplyOwner("倒地中，无法丢弃药水。");
+            NotifySupplyOwner(cfg?.supplyDiscardDownedNotice ?? string.Empty);
             return;
         }
 
@@ -325,13 +353,13 @@ public sealed partial class NetworkPlayer
         {
             if (healthPotionCount.Value <= 0) return;
             healthPotionCount.Value--;
-            NotifySupplyOwner("丢弃了 1 瓶生命药水。");
+            NotifySupplyOwner(SupplyFormat(cfg?.supplyDiscardFormat, cfg?.supplyItemHealthName));
         }
         else if (supplyType == SupplyManaPotion)
         {
             if (manaPotionCount.Value <= 0) return;
             manaPotionCount.Value--;
-            NotifySupplyOwner("丢弃了 1 瓶法力药水。");
+            NotifySupplyOwner(SupplyFormat(cfg?.supplyDiscardFormat, cfg?.supplyItemManaName));
         }
     }
 
@@ -490,8 +518,9 @@ public sealed partial class NetworkPlayer
             1, target.health.MaxHp);
         target.health.ServerReviveWithHealth(reviveHp, Tuning.reviveInvincibilitySeconds);
         target.ReviveRescuedRpc(reviveHp, Tuning.reviveInvincibilitySeconds);
-        target.NotifySupplyOwner("你已被队友救起！");
-        NotifySupplyOwner("救援成功，队友重新站了起来。");
+        GameTextConfig cfg = SupplyTextConfig;
+        target.NotifySupplyOwner(cfg?.supplyRevivedByTeammateNotice ?? string.Empty);
+        NotifySupplyOwner(cfg?.supplyReviveSuccessNotice ?? string.Empty);
 
         target.reviveProgress.Value = 0f;
         target.reviveRescuerClientId.Value = -1;
